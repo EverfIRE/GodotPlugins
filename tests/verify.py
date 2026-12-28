@@ -9,7 +9,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
-PLUGINS = ["ef_ability", "ef_items", "ef_tags", "ef_world"]
+PLUGINS = ["ef_ability", "ef_items", "ef_tags", "ef_world", "ef_pcg"]
 
 
 def godot(project, *args, marker=None):

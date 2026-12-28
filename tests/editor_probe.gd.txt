@@ -14,16 +14,54 @@ func check(ok:bool,detail:String):
 func frames(count:=3):
 	for i in count:await get_tree().process_frame
 
+func probe_pcg(plugin):
+	# The PCG workbench is a 3D editor dock. Exercise its actual menu signals.
+	for worker in [&"EFPCGCore",&"EFPCGRaster",&"EFPCGClusters",&"EFPCGMeadow"]:
+		check(ClassDB.can_instantiate(worker),"missing native class "+String(worker))
+	EditorInterface.set_main_screen_editor("3D")
+	await frames()
+	var menu:PopupMenu=plugin._menu.get_popup()
+	menu.id_pressed.emit(0)
+	await frames()
+	var board=plugin._board
+	check(board.is_visible_in_tree() and board.size.x>100,"PCG dock hidden")
+	check(board._tools.size()==plugin.Scene.TYPES.size(),"PCG draw tools")
+	menu.id_pressed.emit(1)
+	for i in 30:
+		await frames(1)
+		if plugin.edited_root():break
+	var scene=plugin.edited_root()
+	check(scene!=null,"PCG example failed to open")
+	if not scene:return
+	await frames()
+	var road=scene.get_node_or_null("林间公路")
+	var plot=scene.get_node_or_null("松林")
+	check(road!=null and plot!=null,"PCG example contents")
+	if not road or not plot:return
+	menu.id_pressed.emit(2)
+	check(road.draw.mesh!=null and plot.count()>0 and plot.issue.is_empty(),"PCG rebuild")
+	plugin.select(road)
+	await frames()
+	check(plugin.selected==road and board._form.get_child_count()>0,"PCG road selection")
+	menu.id_pressed.emit(10+plugin.Kind.PLOT)
+	check(plugin.mode==plugin.Kind.PLOT,"PCG scatter tool")
+	plugin.cancel()
+	check(plugin.mode==plugin.IDLE,"PCG tool cancel")
+	print("DOCK ef_pcg ",board.size)
+
 func run():
 	await frames(10)
 	var loaded:={}
-	for id in ["ability","items","tags","world"]:
+	for id in ["ability","items","tags","world","pcg"]:
 		var group:String="ef_"+id
 		if not FileAccess.file_exists("res://addons/"+group+"/plugin.cfg"):continue
 		var plugin=get_tree().get_first_node_in_group(group)
 		check(plugin!=null,group+" missing")
 		if not plugin:continue
 		loaded[id]=plugin
+		if id=="pcg":
+			await probe_pcg(plugin)
+			continue
 		EditorInterface.set_main_screen_editor(plugin.TITLE)
 		await frames()
 		var screen=plugin.screen
@@ -95,7 +133,7 @@ func run():
 				screen.save()
 				check(not screen.doc.dirty and screen.Lib.read().objects[0].name=="任务开始","world save")
 		print("DOCK ",group," ",screen.size)
-	if loaded.size()==4:
+	if loaded.has_all(["ability","items","tags","world"]):
 		loaded.world.screen.jump("item","demo.crystal")
 		await frames()
 		check(loaded.items.screen.is_visible_in_tree() and loaded.items.screen.linked(),"item linking")

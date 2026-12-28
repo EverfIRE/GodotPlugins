@@ -8,7 +8,7 @@ OUT = ROOT / "packages"
 OUT.mkdir(exist_ok=True)
 (OUT / ".gdignore").touch()
 checksums = []
-for key in ("ability", "items", "tags", "world"):
+for key in ("ability", "items", "tags", "world", "pcg"):
     name = "ef_" + key
     base = ROOT / "addons" / name
     for path in ("LICENSE", "plugin.cfg", "plugin.gd", "README.md", name + ".gdextension",
@@ -19,10 +19,10 @@ for key in ("ability", "items", "tags", "world"):
     dest = OUT / (name + ".zip")
     with ZipFile(dest, "w") as archive:
         for path in sorted(base.rglob("*")):
-            if not path.is_file():
+            if not path.is_file() or path.match("~*.dll"):
                 continue
             if path.suffix not in {".cpp", ".hpp", ".cfg", ".gd", ".uid", ".gdextension",
-                                   ".so", ".dll", ".json", ".txt", ".md"} and path.name not in {"LICENSE", ".gdignore"}:
+                                   ".so", ".dll", ".gdshader", ".gdshaderinc", ".tres", ".json", ".txt", ".md"} and path.name not in {"LICENSE", ".gdignore"}:
                 raise ValueError(f"Unexpected file in package: {path}")
             info = ZipInfo(path.relative_to(ROOT).as_posix())
             info.create_system = 3

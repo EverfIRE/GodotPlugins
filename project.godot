@@ -8,4 +8,4 @@ config/features=PackedStringArray("4.8")
 renderer/rendering_method="gl_compatibility"
 
 [editor_plugins]
-enabled=PackedStringArray("res://addons/ef_ability/plugin.cfg", "res://addons/ef_tags/plugin.cfg", "res://addons/ef_items/plugin.cfg", "res://addons/ef_world/plugin.cfg")
+enabled=PackedStringArray("res://addons/ef_ability/plugin.cfg", "res://addons/ef_tags/plugin.cfg", "res://addons/ef_items/plugin.cfg", "res://addons/ef_world/plugin.cfg", "res://addons/ef_pcg/plugin.cfg")
