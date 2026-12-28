@@ -19,6 +19,8 @@ func _initialize() -> void:
 		test_regions()
 		test_paths()
 		test_mesh()
+		test_batch_and_lips()
+		test_relief()
 	print("PCG core ", checks, " checks, failures=", failures)
 	quit(int(failures > 0))
 
@@ -85,6 +87,113 @@ func test_paths() -> void:
 		check(original == c.get("_data"), "source mutation")
 		check(got.closed == closed and got.get_meta("test") == 11, "curve flags")
 		check(got.get("_data") == ref.get("_data") and got.get("_data") != original, "handles and tilt")
+
+
+const Batch = preload("res://addons/ef_pcg/path_selection.gd")
+const Joint = preload("res://addons/ef_pcg/junction_profile.gd")
+
+func test_batch_and_lips() -> void:
+	var batch:=Batch.new()
+	batch.pick(0,false,false,6,true)
+	batch.pick(5,true,true,6,true)
+	batch.pick(4,true,true,6,true)
+	var c:=Curve3D.new()
+	for i in 6:
+		c.add_point(Vector3(i,2*i,3),Vector3.ONE,Vector3.BACK)
+		c.set_point_tilt(i,.125*i)
+	c.closed=true
+	c.set_meta("tag",7)
+	var edit:=Transform3D(Basis(Vector3.UP,.7),Vector3(-3,2,1.2))
+	var ring:=PackedVector2Array([Vector2(-4,-2),Vector2(4,-2),Vector2(4,2),Vector2(-4,2)])
+	var results:=[]
+	for on in [false,true]:
+		Backend.enabled=on
+		var ids:=batch.indices(6,true)
+		check(ids=={0:1.,4:1.,5:1.} and batch.indices(6,false)==ids,"shared endpoints")
+		ids[1]=.42
+		var draft:=c.duplicate(true) as Curve3D
+		batch.transform_curve(draft,ids,edit)
+		check(draft.closed and draft.get_meta("tag")==7 and draft.get_point_tilt(4)==.5 and draft.get_point_position(2)==c.get_point_position(2),"metadata and unselected point")
+		results.append([draft,Joint.approach(ring,Vector2(0,6),Vector2(.2,1.),16.)])
+		check(Joint.approach(ring,Vector2(0,-3),Vector2.ZERO,4.).is_empty(),"zero ray")
+	for i in 6:
+		var a:Curve3D=results[0][0]
+		var b:Curve3D=results[1][0]
+		check(a.get_point_position(i).is_equal_approx(b.get_point_position(i)) and a.get_point_in(i).is_equal_approx(b.get_point_in(i)) and a.get_point_out(i).is_equal_approx(b.get_point_out(i)),"weighted batch transform")
+	check(results[0][1].normal==results[1][1].normal and results[0][1].position.is_equal_approx(results[1][1].position),"intersection ray")
+	batch.points.clear()
+	batch.spans.erase(4)
+	check(batch.indices(6,false).is_empty() and batch.indices(6,true).size()==2,"closing edge")
+	var b:=Builder.new()
+	b.is_route=true
+	for i in 217:
+		b.vertices.append(Vector3((i%7-3)*.55,0.,float(i/7)*.25-3.75))
+		b.coordinates.append(Vector2(.5,2.))
+		b.borders.append(-1. if absf(b.vertices[-1].z)<2.5 else .2)
+	b.top_vertex_count=b.vertices.size()
+	for cap in [false,true]:
+		for width in [0.,.42,2.2]:
+			b.seams=[]
+			for side in [-1.,1.]:
+				b.seams.append({"rect":Rect2(-3,-2.5,6,5),"distance":5.,"blend":true,"cut_normal":Vector2(.16,side).normalized(),
+					"outward":Vector2(0,side),"portal":Vector2(0.,2.5*side),"center":Vector2(0,side*2.),"half":1.52,"mouth_width":1.5,
+					"cap":cap,"handles":Vector2(.32,-.7),"softness":width,"style":Vector4(4,1.25,.7,.1),"tile_angle":0.,"tint":Color(.1,.5,.8)})
+				if width==0.:
+					b.seams.back().lip=-.022
+					b.seams.back().wear=1.
+			var uv:=b.coordinates.duplicate()
+			var got:Dictionary=Backend.core.surface_channels(b.vertices,b.borders,uv,b.frame,{"top":b.top_vertex_count,"route":true,"seams":b.seams,"width":b.width})
+			var ref:=b._reference_channels()
+			for key in ref:
+				var same:bool=got[key]==ref[key]
+				if key=="colors" and not same and got[key].size()==ref[key].size():
+					same=true
+					for i in got[key].size():
+						if absf(got[key][i]-ref[key][i])>.000002:same=false
+				check(same,"cut: "+key)
+			b.coordinates=uv
+			if not cap and width==0.:
+				check(got.colors[3*4+3]==0. and got.colors[213*4+3]==0.,"opposite arms stay concrete")
+
+const Relief=preload("res://addons/ef_pcg/junction_relief.gd")
+func test_relief() -> void:
+	for lip in [.022,.036]:
+		var g:={"outward":Vector2(0,1),"center":Vector2(3,8),"cut_normal":Vector2(.22,.96).normalized(),
+			"handles":Vector2(-.21,.37),"half":1.51,"mouth_width":1.42,"wear":.92,"lip":lip,"asphalt":lip==.022,"portal":Vector2(3,8),"rect":Rect2(0,5,6,6),"distance":4.,"cap":true}
+		var results:=[]
+		for on in [false,true]:
+			Backend.enabled=on
+			var model:=Builder.new()
+			model.frame=Transform3D(Basis(Vector3.UP,.24),Vector3(3.,2.,8.))
+			model.inverse=model.frame.affine_inverse()
+			for k in 17:
+				for j in 17:
+					var point:=Vector3((j-8)*.25,0.,(k-8)*.25)
+					var i:=model._vertex(point,Vector2(point.x,point.z),-1.25)
+					if k and j:
+						model._triangle(i-18,i-17,i-1)
+						model._triangle(i-1,i-17,i)
+			var plan:=Relief.plan(model.vertices,model.indices,model.borders,model.frame,g)
+			Relief.new().apply(model,g)
+			results.append([plan,model])
+			var area:=0.
+			for i in range(0,model.indices.size(),3):
+				var a:Vector3=model.vertices[model.indices[i]]
+				var ab:Vector3=model.vertices[model.indices[i+1]]-a
+				var ac:Vector3=model.vertices[model.indices[i+2]]-a
+				area-=ab.cross(ac).y*.5
+			check(absf(area-16.)<.00005 and model.vertices.size()>289,"no gaps or overlap in bevel")
+		var ref:Dictionary=results[0][0]
+		var native:Dictionary=results[1][0]
+		check(native.faces==ref.faces and native.active==ref.active,"relief plan")
+		var a:Builder=results[0][1]
+		var b:Builder=results[1][1]
+		check(a.indices==b.indices and a.top_vertex_count==b.top_vertex_count,"step topology")
+		var same:=a.vertices.size()==b.vertices.size()
+		for i in mini(a.vertices.size(),b.vertices.size()):
+			if a.vertices[i].distance_to(b.vertices[i])>.00001 or a.coordinates[i].distance_to(b.coordinates[i])>.00001:
+				same=false
+		check(same,"step height and UV interpolation")
 
 func test_mesh() -> void:
 	var b := Builder.new()

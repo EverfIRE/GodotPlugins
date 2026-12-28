@@ -34,6 +34,7 @@ varying vec4 joining_style;
 varying vec4 joining_color;
 varying vec4 route;
 varying vec2 joining_axis;
+varying vec2 joining_cut;
 
 // A negative distance marks a junction cap, encoded as -1 - distance.
 float boundary_distance(float value) {
@@ -54,6 +55,7 @@ void vertex() {
 	joining_color = CUSTOM1;
 	route = CUSTOM2;
 	joining_axis = CUSTOM3.xy;
+	joining_cut = CUSTOM3.zw;
 }
 
 float hash(vec2 p) {
@@ -330,6 +332,22 @@ vec3 paving(vec2 uv, vec2 dx, vec2 dy, float edge, vec4 style, vec3 pigment, vec
 	return max(base,vec3(.018))*pigment;
 }
 
+// A fractured aggregate face. Cell centres stay fixed in world space.
+// x = coverage, y = mineral value, z = upper facet, w = contact shadow.
+vec4 spall(vec2 uv, float spacing, float px) {
+	vec2 st = uv/spacing;
+	vec2 id = floor(st);
+	float r = hash(id + vec2(11., 27.));
+	vec2 v = fract(st)-.5 + .56 * (vec2(hash(id+3.7),hash(id+7.3))-.5);
+	v.x += v.y*(r-.5)*.85;
+	v.y *= 1.26-.49*hash(id+9.1);
+	float d = max(max(abs(v.x),abs(v.y)),.72*abs(v.x)+.69*abs(v.y))-(.11+.21*hash(id-2.5));
+	float w = clamp(px/spacing,.026,.48);
+	float filled = 1.-smoothstep(-w,w,d);
+	float bevel = 1.-smoothstep(.01,.07+w,abs(d));
+	return vec4(filled, r-.5, (v.x-v.y)*bevel, bevel*(1.-filled));
+}
+
 void fragment() {
 	float edge = boundary_distance(UV2.x);
 	if (bridge_deck) { edge = max(0.,route.z-abs(route.x)); }
@@ -437,20 +455,94 @@ void fragment() {
 			}
 		}
 	}
-	if (joining_color.a > .0001 && joining_style.y > .1) {
+	// Interpolate signed distance, then resolve the boundary per fragment.
+	// Zero feather retains only one screen pixel of anti-aliasing.
+	float amount = joining_color.a;
+	float aa = clamp(fwidth(amount) * .5, .0001, .49);
+	float seal = 0.;
+	// CUSTOM3.z >= 2 stores wear on a concrete/asphalt joint. The two
+	// sides have opposite ownership on a road strip and a crossing cap.
+	bool mineral = joining_cut.x > 1.75 && UV2.y < .5 && roadway;
+	float wear = clamp(joining_cut.x-2.,0.,1.5);
+	float depth = max(0.,-joining_cut.y);
+	float sign_to_tar = finish == 4 ? -1. : 1.;
+	float dist = (amount-.5)*sign_to_tar;
+	vec2 grad = vec2(dFdx(dist),dFdy(dist));
+	vec2 normal_2d = vec2(grad.x*dy.y-grad.y*dx.y,grad.y*dx.x-grad.x*dy.x);
+	normal_2d *= sign(dx.x*dy.y-dx.y*dy.x)/max(1.e-10,length(normal_2d));
+	float pocket = 0.;
+	float grain = 0.;
+	float medium = 1.-smoothstep(.009,.038,px);
+	float fine = 1.-smoothstep(.003,.013,px);
+	if (mineral && abs(dist)<.44) {
+		pocket = .65*ly_patch(UV*4.9)+.35*ly_patch(UV*11.3+5.7);
+		float chip = ly_patch(UV*23.1+2.)*medium;
+		grain = ly_patch(UV*56.3+4.2)*fine;
+		dist += wear*(.022*pocket+.014*chip+.0095*grain);
+		amount = .5+dist*sign_to_tar;
+	}
+	if (joining_cut.x > .5) {
+		if (!mineral) {
+			seal = (1.-smoothstep(.005, .015 + aa, abs(amount-.5))) * (1.-smoothstep(.0,.05,joining_cut.y));
+		}
+		float band = max(aa, joining_cut.y * .5);
+		amount = smoothstep(.5-band, .5+band, amount);
+	}
+	if (amount > .0001 && joining_style.y > .1) {
 		vec2 target_slope;
 		float target_polish;
 		vec3 neighbor = paving(UV,dx,dy,edge,joining_style,joining_color.rgb,grid(UV,joining_axis),vec3(joining_axis,1.),vec4(1e4,0.,0.,0.),target_slope,target_polish);
-		color = mix(color,neighbor,joining_color.a);
-		slope = mix(slope,target_slope,joining_color.a);
-		polish = mix(polish,target_polish,joining_color.a);
+		color = mix(color,neighbor,amount);
+		slope = mix(slope,target_slope,amount);
+		polish = mix(polish,target_polish,amount);
 	}
-	if (!FRONT_FACING && UV2.y > .5) { NORMAL = -NORMAL; }
+	color *= 1. - .19 * seal;
+	if (mineral && abs(dist)<.4) {
+		float tar = smoothstep(-aa,aa,dist);
+		float extent = mix(.30,.21,tar) * (1.+.39*pocket);
+		float weathered = wear*(1.-smoothstep(.015,extent,abs(dist)));
+		// A dark, compressed asphalt edge. Fines settle below the step on
+		// the concrete, where a few exposed stones catch grazing light.
+		float overhang = 1.-smoothstep(.002,.038+depth+aa,abs(dist+.008));
+		float occlusion = overhang*(.105+.147*clamp(depth/.022,0.,1.))*(1.-.06*tar);
+		float rim_light = stripe(dist-.022,.008,px);
+		float dust = (1.-tar)*clamp(.46+.46*pocket+.15*grain,0.,1.);
+		color *= 1.-occlusion;
+		color *= 1.+weathered*(.045*rim_light-.12*tar-.025*dust+.14*grain+.102*pocket);
+		color = mix(color,color*vec3(1.01,.956,.887),weathered*dust);
+		if (medium>0. && weathered>.001) {
+			vec3 gravel = textureGrad(detail_map,UV*.84,dx*.84,dy*.84).rgb-.5;
+			vec3 sand = textureGrad(detail_map,ly_rotate(UV)*1.52,ly_rotate(dx)*1.52,ly_rotate(dy)*1.52).rgb-.5;
+			vec2 warp = vec2(grain,pocket)*.008+gravel.gb*.006;
+			vec4 rock = spall(ly_rotate(UV)+warp,.032,px);
+			vec4 grit = spall(UV-warp.yx,.0125,px);
+			float scatter = smoothstep(-.40,.48,pocket+rock.y+.20*tar+.15*grain);
+			float flecks = rock.x*rock.y*.59*scatter+rock.z*.15*scatter-.095*rock.w*scatter;
+			float grains = grit.x*grit.y*.42+grit.z*.14-.08*grit.w;
+			float fines = .93*gravel.r+.29*gravel.b+(.79*sand.r+.18*sand.b)*fine;
+			color *= 1.+weathered*medium*(flecks+grains*fine+clamp(fines,-.36,.4));
+			slope += weathered*medium*(vec2(rock.z*scatter,grit.z*fine)*.13+gravel.rb*.28);
+			polish = mix(polish,.18,clamp(weathered*dust,0.,1.));
+		}
+		slope -= normal_2d * (1.-smoothstep(.0,.018+px,abs(dist-.011))) * clamp(depth/.104,0.,.39) * mix(.15,1.,tar);
+	}
+	vec3 face_normal = cross(dFdx(VERTEX),dFdy(VERTEX));
+	if (UV2.y > .5 && finish != 3 && !bridge_deck) {
+		// Follow the actual slab face, and expose a narrow worn arris above
+		// the darker aggregate bed. All widths are measured in metres.
+		float drop = max(0.,UV2.y-1.);
+		float bed = smoothstep(.007,.035,drop);
+		color *= (1.+.09*(1.-smoothstep(.001,.005+px,drop))-.21*bed);
+		if (dot(face_normal,face_normal)>1.e-16) {
+			NORMAL = normalize(face_normal)*sign(dot(face_normal,VIEW));
+		}
+		slope *= .2;
+	} else if (!FRONT_FACING && UV2.y > .5) { NORMAL = -NORMAL; }
 	NORMAL = normalize(NORMAL + mat3(VIEW_MATRIX)*vec3(slope.x,0.,slope.y));
-	color *= mix(1.,finish == 3 ? .995 : (roadway ? .93 : .73),UV2.y);
+	color *= mix(1.,finish == 3 ? .995 : (roadway ? .93 : .73),min(1.,UV2.y));
 	ALBEDO = color;
 	EMISSION = ly_bounce(color,ly_town_day);
-	ROUGHNESS = .91-.33*clamp(polish,0.,1.)*(1.-UV2.y);
+	ROUGHNESS = .91-.33*clamp(polish,0.,1.)*(1.-min(1.,UV2.y));
 	SPECULAR = 0.;
 }
 

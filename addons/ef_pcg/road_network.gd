@@ -2,6 +2,7 @@
 extends Node3D
 ## Roads share one top and one collision mesh at a crossing. All clipping is in world XZ.
 const Surface = preload("res://addons/ef_pcg/surface.gd")
+const Joint=preload("junction_profile.gd")
 const GRID := 0.25
 const CONTACT := 0.018
 const LEVEL_TOLERANCE := 0.095
@@ -61,7 +62,8 @@ func resolve() -> void:
 		_resolve_zone(zone)
 	for entry in records:
 		var road: Surface = entry.node
-		for seam in entry.seams:road.cover_windows.append(seam.rect)
+		for seam in entry.seams:
+			if not seam.has("cut_normal"):road.cover_windows.append(seam.rect)
 		road._update_covers()
 		if entry.cuts.is_empty():
 			road.reset_sections()
@@ -107,6 +109,8 @@ func _add_zone(contact: Rect2, a: Dictionary, b: Dictionary) -> void:
 	var br:float=b.node.junction_reach
 	if ar>=0. or br>=0.:
 		reach=minf(ar,br) if minf(ar,br)>=0. else maxf(ar,br)
+	var configured:float=maxf(a.node.junction_radius,b.node.junction_radius)
+	if configured>0.:reach=maxf(reach,configured+.1)
 	var area := contact.grow(reach)
 	var low := (area.position/GRID).floor()*GRID
 	var high := (area.end/GRID).ceil()*GRID
@@ -146,6 +150,15 @@ func _resolve_zone(zone: Dictionary) -> void:
 			_union_into(patches, fragment)
 	# Only fillet real inside corners, never the artificial cuts at the window border.
 	var caps := []
+	var radius:=corner_radius
+	var tension:=1.
+	var local_priority:=-INF
+	for part in zone.roads.values():
+		var path:Path3D=part.node
+		if (path.junction_radius>=0. or path.junction_tension!=1.) and part.priority>local_priority:
+			radius=path.junction_radius if path.junction_radius>=0. else corner_radius
+			tension=path.junction_tension
+			local_priority=part.priority
 	for polygon in patches:
 		# A boolean union of three arms can leave a microscopic triangular
 		# hole. Its outline used to acquire its own full-size kerb and
@@ -153,15 +166,16 @@ func _resolve_zone(zone: Dictionary) -> void:
 		if Geometry2D.is_polygon_clockwise(polygon) and _area(polygon)<.16:continue
 		var contour:=_clean_corner(polygon,rect)
 		if contour.size()<3:continue
-		var round_outer:=corner_radius>.001 and not Geometry2D.is_polygon_clockwise(contour)
-		caps.append(_fillet(contour,rect) if round_outer else contour)
+		var round_outer:=radius>.001 and not Geometry2D.is_polygon_clockwise(contour)
+		caps.append(_fillet(contour,rect,radius,tension) if round_outer else contour)
 	primary.patches.append_array(caps)
 	for member in zone.roads.values():
 		var winner: Surface = primary.node
 		var own: Surface = member.node
 		var blend := own.finish != winner.finish or own.pattern_scale != winner.pattern_scale or own.tint != winner.tint or own.seam_strength != winner.seam_strength or own.rim_width != winner.rim_width or (winner.finish in [1,2] and own.tile_angle != winner.tile_angle)
+		if Joint.connect_arms(zone,primary,member):blend=false
 		var spec := Vector4(winner.finish,winner.pattern_scale,winner.seam_strength,winner.rim_width)
-		member.seams.append({"rect":rect, "height":primary.lift,"blend":blend,"style":spec,
+		member.seams.append({"rect":rect, "height":winner.deck_lift(),"blend":blend,"style":spec,
 			"tint":winner.tint,"distance":own.junction_blend,"tile_angle":winner.tile_angle})
 	zone.patches = caps
 	zone.owner = primary.node
@@ -211,7 +225,7 @@ static func _union_into(patches: Array, polygon: PackedVector2Array) -> void:
 	patches.append(polygon)
 
 
-func _fillet(polygon: PackedVector2Array, rect: Rect2) -> PackedVector2Array:
+func _fillet(polygon: PackedVector2Array, rect: Rect2, radius:float, tension:float) -> PackedVector2Array:
 	var area := 0.
 	for i in polygon.size():
 		area += polygon[i-1].cross(polygon[i])
@@ -225,7 +239,7 @@ func _fillet(polygon: PackedVector2Array, rect: Rect2) -> PackedVector2Array:
 			result.append(p)
 			continue
 		var tangent := tan(absf(turn)*.5)
-		var trim := minf(corner_radius*tangent,minf(a.length(),b.length())*.48)
+		var trim := minf(radius*tangent,minf(a.length(),b.length())*.48)
 		if trim < .012:
 			result.append(p)
 			continue
@@ -233,8 +247,14 @@ func _fillet(polygon: PackedVector2Array, rect: Rect2) -> PackedVector2Array:
 		var origin := p-direction*trim
 		var center := origin + Vector2(-direction.y,direction.x)*signf(turn)*(trim/tangent)
 		var steps := maxi(3, ceili(absf(turn)*5.))
+		var end:=p+b.normalized()*trim
+		var arm:=minf(trim*.97,4./3.*(trim/tangent)*tan(absf(turn)*.25)*tension)
 		for j in range(steps+1):
-			result.append(center + (origin-center).rotated(turn*float(j)/steps))
+			var t:=float(j)/steps
+			if is_equal_approx(tension,1.):
+				result.append(center + (origin-center).rotated(turn*t))
+			else:
+				result.append(origin.bezier_interpolate(origin+direction*arm,end-b.normalized()*arm,end,t))
 	return polygon if Geometry2D.triangulate_polygon(result).is_empty() else result
 
 

@@ -68,7 +68,7 @@ static func update(town: Node3D) -> void:
 		for zone in network.intersections:
 			if zone.roads.has(path):
 				cuts.append(zone)
-				specs.append([zone.rect,zone.patches,zone.owner.name,_deck_height(zone.owner)])
+				specs.append([zone.rect,zone.patches,zone.owner.name,_deck_height(zone.owner),zone.roads[path].seams])
 		var stamp := str(hash(specs))
 		if path.edge_stamp == stamp:
 			# An incremental bake loads meshes without editable blocks.
@@ -262,7 +262,7 @@ func _paved(p: Vector2, nearby: Array) -> bool:
 # Include the same raster offset on the shared junction and on its arms.
 # Omitting it left wedges of asphalt visible through the shallow channel.
 static func _deck_height(path:Node3D) -> float:
-	return path.road_lift()+(.026 if path.control_grading and path.grade_terrain else 0.)
+	return path.deck_lift()+(.008 if path.finish==3 and path.control_grading and path.grade_terrain else 0.)
 
 func _surface(p: Vector2) -> Vector3:
 	var v := Vector3(p.x,frame.origin.y,p.y)
@@ -275,7 +275,16 @@ func _surface(p: Vector2) -> Vector3:
 		var rect:Rect2=zone.rect
 		var gap:=p.distance_to(p.clamp(rect.position,rect.end))
 		if gap<.65:
-			offset=lerpf(_deck_height(zone.owner),lift,smoothstep(0.,.65,gap))
+			var cap:bool=gap<=.001
+			var owner:Path3D=zone.owner if cap else roadway
+			var seams:Array=zone.roads[owner].seams
+			var y:=_deck_height(zone.owner)
+			if not cap:
+				for g in seams:
+					if g.has("lip") and g.rect==rect and not g.cap and (p-g.portal).dot(g.outward)>=-.001:
+						y=g.height
+						break
+			offset=lerpf(y,lift,smoothstep(0.,.65,gap))+preload("junction_profile.gd").adjustment(seams,p,cap)
 			break
 	v.y+=offset
 	return v

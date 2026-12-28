@@ -26,12 +26,12 @@ static func directory() -> String:
 
 static func pipeline() -> String:
 	var key := str(FORMAT, "/", Engine.get_version_info().hex)
-	for script in ["surface", "frontage", "road_network", "road_sections", "surface_builder", "region_masks", "bake_cache", "bake_town", "region_baker"]:
+	for script in ["surface", "frontage", "road_network", "junction_profile", "junction_relief", "road_sections", "surface_builder", "region_masks", "bake_cache", "bake_town", "region_baker"]:
 		key += FileAccess.get_sha256("res://addons/ef_pcg/" + script + ".gd")
 	for file in Profile.PIPELINE_INPUTS:
 		key += FileAccess.get_sha256(file)
 	# Increment on incompatible changes to native mesh or mask output.
-	return (key + "/ef-pcg-channels-v1").sha256_text()
+	return (key + "/ef-pcg-channels-v3").sha256_text()
 
 
 static func sources() -> Dictionary:

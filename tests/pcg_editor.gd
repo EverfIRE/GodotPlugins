@@ -27,13 +27,34 @@ func run():
 	if result==OK:
 		check(Scene.create_example(file)==ERR_ALREADY_EXISTS,"protect existing file")
 		await test_scene(file)
+		await test_junction(file)
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(file))
 	test_curves()
+	test_closed_strip()
 	check(Scene.Scatter.candidates(Rect2(0,0,350,350),.35)==1000000,"decimal step at limit")
 	check(Scene.Scatter.candidates(Rect2(-350,-350,350,350),.35)==1000000,"negative grid at limit")
 	check(Scene.Scatter.candidates(Rect2(0,0,350.01,350),.35)>1000000,"partial excess cell")
 	print("PCG editor: %d checks, %d failures"%[checks,failures])
 	quit(int(failures>0))
+
+func test_closed_strip():
+	var tool := SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for x in 2:
+		for z in 3:
+			tool.set_normal(Vector3.UP)
+			tool.set_uv(Vector2(z,x))
+			tool.set_uv2(Vector2(x,z))
+			tool.add_vertex(Vector3(x,.125*x,z))
+	for id in [0,3,4,0,4,1,1,4,5,1,5,2]:tool.add_index(id)
+	preload("res://addons/ef_pcg/surface_builder.gd").close_strip(tool,3,Vector3.DOWN*.16)
+	var arrays:=tool.commit_to_arrays()
+	var vertices:PackedVector3Array=arrays[Mesh.ARRAY_VERTEX]
+	check(vertices.size()==18 and arrays[Mesh.ARRAY_INDEX].size()==48,"strip sides include both ends")
+	var loop:=[0,1,2,5,4,3]
+	for j in loop.size():
+		var start:=6+j*2
+		check(vertices[start]==vertices[loop[j]] and vertices[start+1].is_equal_approx(vertices[start]+Vector3.DOWN*.16),"sloped side depth")
 
 func load_scene(file:String) -> Node3D:
 	var packed := ResourceLoader.load(file,"PackedScene",ResourceLoader.CACHE_MODE_IGNORE) as PackedScene
@@ -95,6 +116,116 @@ func test_scene(file:String):
 	await process_frame
 	check(not plot.issue.is_empty() and plot.count()==0,"reject oversized job")
 	scene.free()
+
+func test_junction(file:String):
+	var layer:=Scene.Layer.new()
+	var main:=Scene.path(Scene.Kind.ROAD,PackedVector3Array([Vector3(-10,0,0),Vector3(10,0,0)])) as Scene.Surface
+	var side:=Scene.path(Scene.Kind.ROAD,PackedVector3Array([Vector3(0,0,-10),Vector3(0,0,10)])) as Scene.Surface
+	side.finish=0
+	side.width=2.4
+	Scene._add(layer,main,"Main")
+	Scene._add(layer,side,"Arm")
+	root.add_child(layer)
+	for i in 3:await process_frame
+	layer.resolve()
+	check(layer.intersections.size()==1,"one intersection")
+	if layer.intersections.size()!=1:
+		layer.free()
+		return
+	var zone:Dictionary=layer.intersections[0]
+	check(zone.owner==main and zone.get("mouths",[]).size()==2,"two opposing arms")
+	if zone.get("mouths",[]).size()!=2:
+		layer.free()
+		return
+	# The stepped profile has one continuous top with collision. Its concrete
+	# side and the road beyond the run-out stay at their previous datum.
+	var stepped:PackedVector3Array=main.draw.mesh.get_faces()
+	var drive:PackedVector3Array=main._shape.shape.get_faces()
+	var high:=-INF
+	var low:=INF
+	var valid:=true
+	var upper:=false
+	for v in drive:
+		high=maxf(high,v.y)
+		low=minf(low,v.y)
+	for i in range(0,drive.size(),3):
+		var ab:Vector3=drive[i+1]-drive[i]
+		var ac:Vector3=drive[i+2]-drive[i]
+		if ab.cross(ac).y>1.e-8:valid=false
+	for v in drive:
+		if absf(v.y-low)>.00001:
+			if absf(v.z)>1.96 and absf(v.x)<1.14:valid=false
+			if absf(v.z)<1.9:upper=true
+	check(is_equal_approx(high-low,.022) and upper and valid,"22mm asphalt course, wound consistently")
+	check(is_equal_approx(main.deck_lift()-side.deck_lift(),.022),"full lane asphalt height")
+	var far_pt:=false
+	for v in drive:
+		if absf(v.x)>5.:
+			far_pt=true
+			if not is_equal_approx(v.y,high):far_pt=false;break
+	check(far_pt,"asphalt extends to the end of the road")
+	check(stepped.slice(0,drive.size())==drive,"render and collision share bevel triangles")
+	main.junction_lip=.034
+	side.junction_priority=1
+	layer.resolve()
+	high=-INF
+	low=INF
+	var right_side:=true
+	for v in side._shape.shape.get_faces():
+		high=maxf(high,v.y)
+		low=minf(low,v.y)
+	for v in side._shape.shape.get_faces():
+		if v.y>low+.013 and absf(v.x)<1.18:right_side=false
+	check(right_side and is_equal_approx(high-low,.034),"asphalt stays higher when concrete owns the crossing")
+	side.junction_priority=0
+	side.junction_lip=0.
+	layer.resolve()
+	check(main.draw.mesh.get_faces().size()<stepped.size(),"zero step removes local subdivisions")
+	var original:PackedVector3Array=main.draw.mesh.get_faces()
+	var collider:PackedVector3Array=main._shape.shape.get_faces()
+	var original_channel=main.draw.mesh.surface_get_arrays(0)[Mesh.ARRAY_CUSTOM1]
+	var params:={0:{"mode":1,"offset":.25,"angle":12.,"tangents":Vector2(.3,-.12)}}
+	side.junction_ends=params
+	await process_frame
+	layer.resolve()
+	var edited:Dictionary=layer.intersections[0]
+	for item in edited.mouths:
+		var g:Dictionary=item.cut
+		if item.end==0:
+			check(is_equal_approx(absf(g.center.y),main.width*.5+.25) and is_equal_approx(g.cut_normal.angle_to(g.outward),deg_to_rad(-12.)) and g.handles==params[0].tangents,"local cut in metres")
+		else:
+			check(g.softness==0 and g.handles==Vector2.ZERO and g.cut_normal.is_equal_approx(g.outward),"other end stays hard")
+	check(main.draw.mesh.surface_get_arrays(0)[Mesh.ARRAY_CUSTOM1]!=original_channel,"material changed")
+	check(main.draw.mesh.get_faces().size()==original.size() and main._shape.shape.get_faces().size()==collider.size(),"flush seam retains topology")
+	check(main.draw.mesh.get_faces().slice(0,collider.size())==main._shape.shape.get_faces(),"adjusted step shares collision")
+	var packet:=PackedScene.new()
+	check(packet.pack(layer)==OK and ResourceSaver.save(packet,file)==OK,"save edited junction")
+	layer.free()
+	layer=await load_scene(file)
+	layer.resolve()
+	side=layer.get_node("Arm")
+	check(side.junction_ends==params and layer.intersections[0].mouths.size()==2,"reopen junction")
+	side.junction_mode=2
+	side.junction_blend=.43
+	layer.resolve()
+	var feather:=0
+	for item in layer.intersections[0].mouths:
+		if is_equal_approx(item.cut.softness,.43):feather+=1
+	check(feather==1,"feather only inherited end")
+	side.junction_ends={}
+	side.junction_mode=3
+	layer.resolve()
+	check(not layer.intersections[0].has("mouths"),"legacy blend")
+	side.junction_mode=0
+	side.junction_reach=2.
+	side.junction_radius=.8
+	side.junction_tension=.52
+	layer.resolve()
+	check(layer.intersections[0].rect.size.x>zone.rect.size.x,"larger fillet window")
+	var top:PackedVector3Array=layer.get_node("Main").draw.mesh.get_faces()
+	var hull:PackedVector3Array=layer.get_node("Main")._shape.shape.get_faces()
+	check(top!=original and hull!=collider,"rounded corner and collision update together")
+	layer.free()
 
 func test_curves():
 	var c := Curve3D.new()

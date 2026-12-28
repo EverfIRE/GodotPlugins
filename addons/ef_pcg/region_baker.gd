@@ -86,7 +86,8 @@ func prepare(path: Surface) -> void:
 		path.is_visible_in_tree(), path.is_plaza, path.width, path.terminal_widths, path.width_blend, path.follow_ground, path.surface_offset,
 		path.thickness, path.collision_enabled, path.grade_terrain, path.datum, path.join_network,
 		path.grade_profile, path.grade_blend, path.grade_smoothing,
-		path.junction_priority, path.junction_reach, path.junction_blend, path.tile_angle, path.finish, path.tint, path.pattern_scale, path.rim_width, path.seam_strength,
+		path.junction_priority, path.junction_reach, path.junction_blend, path.junction_mode, path.junction_offset, path.junction_angle, path.junction_tangents,
+		path.junction_radius, path.junction_tension, path.junction_lip, path.junction_wear, path.junction_ends, path.tile_angle, path.finish, path.tint, path.pattern_scale, path.rim_width, path.seam_strength,
 		road.get("merge_intersections"), road.get("junction_margin"), road.get("corner_radius")]
 	if curve.has_meta(Cuts.KEY):spec.append(Cuts.locks(curve))
 	if curve.has_meta(Cuts.WIDTH_KEY):spec.append([Cuts.WIDTH_KEY,Cuts.offsets(curve)])

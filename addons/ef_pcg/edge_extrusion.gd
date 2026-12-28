@@ -153,7 +153,8 @@ func _select(target:Path3D,zone:Dictionary,i:int) -> void:
 	normal=_normal(_xz(points),i,closed)
 	midpoint=_mid(target,zone,points,i)
 	p.layout.control=-1
-	if zone.is_empty() and not target.is_plaza:p.route_edit.anchor(target,i,true)
+	if zone.is_empty():p.route_edit.anchor(target,i,true)
+	else:p.zone_tool.batch.pick(i,true,false,points.size(),true)
 	p.zone_tool.selected=-1
 	p.status.text="已选边 %d · 拖动 %s 轴，或拖「挤出」创建新边"%[i+1,"X/Z" if zone_index>=0 else "X/Y/Z"]
 
@@ -341,7 +342,9 @@ func _translate(shift:Vector3) -> void:
 		var poly:PackedVector2Array=source.points.duplicate()
 		var next:=(edge+1)%poly.size()
 		var move:=Vector2(delta.x,delta.z)
-		if gesture==Gesture.MOVE and p.zone_tool.extend.button_pressed:
+		if p.zone_tool.batch.spans.size()+p.zone_tool.batch.points.size()>1:
+			for j in p.zone_tool.batch.indices(poly.size(),true):poly[j]+=move
+		elif gesture==Gesture.MOVE and p.zone_tool.extend.button_pressed:
 			poly=p.zone_tool.slide(poly,edge,move)
 		else:
 			poly[edge]+=move
@@ -360,13 +363,9 @@ func _translate(shift:Vector3) -> void:
 		draft_curve=source.duplicate(true)
 		var count:=draft_curve.point_count
 		var closed:bool=node.is_plaza or draft_curve.closed
-		if not node.is_plaza:
-			p.route_edit.move_points(node,draft_curve,delta)
-		else:
-			for i in [edge,(edge+1)%count]:
-				draft_curve.set_point_position(i,source.get_point_position(i)+delta)
+		p.route_edit.move_points(node,draft_curve,delta)
 		valid=_can_commit(_samples(draft_curve,closed),closed) and Layout.Cuts.allowed(node,draft_curve)
-		var multiple:bool=not node.is_plaza and p.route_edit.weights(node).size()>2
+		var multiple:bool=p.route_edit.weights(node).size()>2
 		for i in (range(count if closed else count-1) if multiple else range(edge-1,edge+2)):
 			if closed or (i>=0 and i<count-1):
 				_append_span(wires,node,draft_curve,posmod(i,count))
@@ -411,6 +410,8 @@ func move_exact(shift:Vector3) -> bool:
 
 func insert_selected() -> bool:
 	if not has_selection() or gesture!=Gesture.IDLE:return false
+	if zone_index<0 and p.route_edit.spans.size()+p.route_edit.points.size()>1:return p.route_edit.topology(true)
+	if zone_index>=0 and p.zone_tool.batch.spans.size()+p.zone_tool.batch.points.size()>1:return p.zone_tool.topology(true)
 	var i:=edge
 	if zone_index>=0:
 		var poly:PackedVector2Array=source.points
@@ -550,7 +551,11 @@ func handle(cam:Camera3D,event:InputEvent) -> bool:
 			p.update_overlays()
 			return true
 		if event.keycode==KEY_INSERT and has_selection():return event.echo or gesture!=Gesture.IDLE or insert_selected()
-		if edge>=0 and event.keycode in [KEY_DELETE,KEY_BACKSPACE]:return true
+		if edge>=0 and event.keycode in [KEY_DELETE,KEY_BACKSPACE]:
+			if not event.echo and gesture==Gesture.IDLE:
+				if zone_index>=0:p.zone_tool.topology(false)
+				else:p.route_edit.topology(false)
+			return true
 		if gesture!=Gesture.IDLE and event.keycode in [KEY_ENTER,KEY_KP_ENTER,KEY_W,KEY_E]:return true
 		return false
 	if event is InputEventMouseMotion:

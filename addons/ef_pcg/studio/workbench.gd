@@ -139,7 +139,7 @@ func set_tool(mode:int):
 	match mode:
 		Kind.PLOT:_tip.text = "在地面点选两个对角。Shift 吸附整米，Esc 退出。"
 		Kind.PROP:_tip.text = "单击地面放置路灯，可替换模型。Esc 退出。"
-		_host.EDIT:_tip.text = "拖动控制点，Shift 吸附整米。右键或 Esc 退出。"
+		_host.EDIT:_tip.text = "Shift 加减选点或段，空白拖框选点，Ctrl 框选整段。拖动选区时 Ctrl 吸附，Esc 退出。"
 		_host.IDLE:_tip.text = "选择工具后在 3D 视口绘制，或选中已有对象调整参数。"
 		_:_tip.text = "左键加点，Shift 吸附整米。退格回退，右键完成，Esc 取消。"
 
@@ -204,12 +204,35 @@ func _path(n:Surface):
 			_property(n,"道路宽度",&"width",.25,24.,.01)
 			_choice("标线",["无","白边线","黄虚线","边线与虚线"],n.markings,
 				func(i):_host.change(&"markings",i,"标线"))
+			_choice("路口材质",["自动","硬接缝","接缝羽化","旧版渐变"],n.junction_mode,
+				func(i):_host.change(&"junction_mode",i,"路口材质"))
+			_property(n,"衔接范围 (m)",&"junction_reach",-1.,6.)
+			_property(n,"圆角半径 (m)",&"junction_radius",-1.,6.)
+			_property(n,"转角切线",&"junction_tension",.1,1.5,.01)
+			_property(n,"接缝退让 (m)",&"junction_offset",-6.,6.,.01)
+			_property(n,"接缝角度 (°)",&"junction_angle",-75.,75.,.5)
+			for axis in 2:
+				_number(["左切线 (m)","右切线 (m)"][axis],n.junction_tangents[axis],-6.,6.,.01,func(v):
+					if _host.selected==n:
+						var handles:=n.junction_tangents
+						handles[axis]=v
+						_host.change(&"junction_tangents",handles,"接缝切线",true))
+			_property(n,"沥青高差 (m)",&"junction_lip",0.,.045,.001)
+			_property(n,"碎边与积灰",&"junction_wear",0.,1.5,.05)
+			_property(n,"羽化宽度 (m)",&"junction_blend",0.,6.,.01)
+			_label(_form,"范围与半径填 -1 继承路网。水泥路接沥青默认硬接缝，接缝参数在支路调整。",true)
+	if not n is Scene.Rail and n.finish!=3:
+		_property(n,"结构厚度 (m)",&"thickness",n.course_height()+.025,5.,.001)
 	_property(n,"表面抬高",&"surface_offset",-2.,6.,.005)
 	if not n.curve or n.curve.point_count<2:return
 	_form.add_child(HSeparator.new())
 	var line := _row(_form)
 	_button(line,"拖动控制点",_host.start.bind(_host.EDIT))
 	_button(line,"平滑",_host.smooth)
+	line = _row(_form)
+	_button(line,"全选点",_host.pick_all.bind(false))
+	_button(line,"全选段",_host.pick_all.bind(true))
+	_label(line,"%d 点 · %d 段"%[_host.batch.points.size(),_host.batch.spans.size()])
 	var index:int = _host.point
 	_number("控制点",index+1,1,n.curve.point_count,1,func(value):_host.set_index(int(value)-1))
 	for axis in 3:
@@ -220,8 +243,8 @@ func _path(n:Surface):
 				position3d[axis] = v
 				_host.move_point(position3d))
 	line = _row(_form)
-	_button(line,"后插一点",_host.insert_point)
-	var remove := _button(line,"删除该点",_host.remove_point)
+	_button(line,"选区后插点",_host.insert_point)
+	var remove := _button(line,"删除选中点",_host.remove_point)
 	remove.disabled = n.curve.point_count<=(3 if n.curve.closed else 2)
 
 func _plot(n:Scatter):

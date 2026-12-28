@@ -49,7 +49,7 @@ signal surface_changed
 		collision_enabled = value
 		queue_rebuild()
 @export_group("地形反向修正")
-## 以道路控制点的世界 Y、地台的统一标高为准。地面和铺装碰撞共面，忽略旧纵断面与偏移。
+## 以道路控制点的世界 Y、地台的统一标高为准。地面为基层，硬质面层与碰撞同步高出基层。
 @export var control_grading := false:
 	set(value):
 		control_grading = value
@@ -161,6 +161,49 @@ var edge_mesh: ArrayMesh
 @export_range(0.,6.,.05,"suffix:m") var junction_blend := .9:
 	set(value):
 		junction_blend = clampf(value,0.,6.)
+		if is_node_ready():surface_changed.emit()
+## 自动为混凝土和沥青使用清晰的施工接缝。旧版渐变仍可显式使用。
+@export_enum("自动","硬接缝","接缝羽化","旧版渐变") var junction_mode:=0:
+	set(value):
+		junction_mode=clampi(value,0,3)
+		if is_node_ready():surface_changed.emit()
+## 沿支路朝路口外退让，负值向主路内移动。
+@export_range(-6.,6.,.01,"suffix:m") var junction_offset:=0.:
+	set(value):
+		junction_offset=clampf(value,-6.,6.)
+		if is_node_ready():surface_changed.emit()
+@export_range(-75.,75.,.5,"suffix:°") var junction_angle:=0.:
+	set(value):
+		junction_angle=clampf(value,-75.,75.)
+		if is_node_ready():surface_changed.emit()
+## 三次贝塞尔接缝左右控制柄沿法向的偏移（米）。
+@export var junction_tangents:=Vector2.ZERO:
+	set(value):
+		junction_tangents=value.clampf(-6.,6.)
+		if is_node_ready():surface_changed.emit()
+## -1 继承路网转角半径，0 使用直角。
+@export_range(-1.,6.,.05,"suffix:m") var junction_radius:=-1.:
+	set(value):
+		junction_radius=clampf(value,-1.,6.)
+		if is_node_ready():surface_changed.emit()
+@export_range(.1,1.5,.01) var junction_tension:=1.:
+	set(value):
+		junction_tension=clampf(value,.1,1.5)
+		if is_node_ready():surface_changed.emit()
+## 沥青层相对水泥面的高差，单位为米。0 保持共面。
+@export_range(0.,.045,.001,"suffix:m") var junction_lip:=.022:
+	set(value):
+		junction_lip=clampf(value,0.,.045)
+		if is_node_ready():surface_changed.emit()
+## 控制接缝边缘的不规则程度、骨料与积灰，不影响路面内部。
+@export_range(0.,1.5,.05) var junction_wear:=1.:
+	set(value):
+		junction_wear=clampf(value,0.,1.5)
+		if is_node_ready():surface_changed.emit()
+## 0 与 1 对应曲线起点、终点。无覆盖时沿用道路参数。
+@export_storage var junction_ends:Dictionary={}:
+	set(value):
+		junction_ends=value
 		if is_node_ready():surface_changed.emit()
 @export_storage var placement_id := ""
 @export_storage var datum := 0.0
@@ -484,6 +527,24 @@ func _clean_outline() -> void:
 		footprint.append(at)
 
 
+## Grading uses the foundation plane. Hard surfaces add their wearing course
+## to the mesh itself, including the collision top. Keep authored free decks.
+const Course=preload("junction_profile.gd")
+func course_height() -> float:
+	if not follow_ground or finish==3:return 0.
+	var base:=0.
+	if control_grading and grade_terrain:base=Course.PAD_BASE if is_plaza else Course.ROAD_BASE
+	return base+tar_height()
+
+func tar_height() -> float:
+	return Course.TAR if follow_ground and finish==4 and not is_plaza else 0.
+
+func deck_lift() -> float:
+	return road_lift()+course_height()
+
+func body_depth() -> float:
+	return maxf(thickness,course_height()+.025) if finish!=3 else thickness
+
 func road_lift() -> float:
 	if grade_terrain and control_grading:
 		return 0.
@@ -695,7 +756,7 @@ func _update_material() -> void:
 	var lift := .014 if is_plaza else .026
 	if _town_light and finish == 3:
 		lift = .005 if is_plaza else .008
-	_material.set_shader_parameter("draw_lift", lift if control_grading and grade_terrain else 0.)
+	_material.set_shader_parameter("draw_lift", lift if control_grading and grade_terrain and (finish==3 or not follow_ground) else 0.)
 	_material.set_shader_parameter("roadway", not is_plaza)
 	_material.set_shader_parameter("pattern_scale", pattern_scale)
 	_material.set_shader_parameter("tint", tint)

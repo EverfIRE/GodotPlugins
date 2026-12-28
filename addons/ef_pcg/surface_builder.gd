@@ -10,6 +10,7 @@ var coordinates := PackedVector2Array()
 var is_route := false
 var borders := PackedFloat32Array()
 var outline := PackedVector3Array()
+var wall_loop:=PackedVector3Array()
 var custom_outline:=false
 var data: Object
 var frame: Transform3D
@@ -49,9 +50,9 @@ func build(path: Path3D, terrain: Node3D) -> ArrayMesh:
 	inverse = frame.affine_inverse()
 	if path.follow_ground and terrain:
 		data = terrain.data
-	lift = path.surface_offset
+	lift = path.surface_offset + path.course_height()
 	if data:
-		lift = path.road_lift()
+		lift = path.deck_lift()
 	_set_widths(path)
 	is_route = not path.is_plaza
 	if not path.curve:
@@ -79,8 +80,8 @@ func build(path: Path3D, terrain: Node3D) -> ArrayMesh:
 	if vertices.is_empty() or indices.is_empty():
 		return null
 	var top_count := indices.size()
-	if path.thickness > 0.001:
-		_skirt(path.thickness)
+	if path.body_depth() > 0.001:
+		_skirt(path.body_depth())
 	return _assemble(top_count)
 
 
@@ -105,7 +106,7 @@ func build_sections(path: Path3D, terrain: Node3D, pieces: Array, caps: Array, j
 	frame = path.global_transform
 	inverse = frame.affine_inverse()
 	data = terrain.data if terrain else null
-	lift = path.road_lift()
+	lift = path.deck_lift()
 	_set_widths(path)
 	is_route = not path.is_plaza
 	seams = joins
@@ -134,12 +135,15 @@ func build_sections(path: Path3D, terrain: Node3D, pieces: Array, caps: Array, j
 			if not _at_seam(polygon[i-1],polygon[i]):
 				_bin_edge(polygon[i-1],polygon[i])
 	_sweep(caps)
+	for gate in seams:
+		if gate.has("lip"):
+			preload("junction_relief.gd").new().apply(self,gate)
 	if indices.is_empty():
 		return null
 	var top_count := indices.size()
-	if path.thickness > 0.001:
-		for polygon in pieces + caps:
-			_outer_skirt(polygon,path.thickness)
+	if path.body_depth() > 0.001:
+		for polygon in pieces:_outer_skirt(polygon,path.body_depth(),false)
+		for polygon in caps:_outer_skirt(polygon,path.body_depth(),true)
 	return _assemble(top_count)
 
 
@@ -172,6 +176,8 @@ func _road_point(at: Vector2) -> Vector3:
 	var offset := lift
 	if not filling_crossing:
 		for join in seams:
+			if join.get("cap",false):continue
+			if join.has("outward") and (at-join.portal).dot(join.outward)<-.001:continue
 			var rect: Rect2 = join.rect
 			var gap := at.distance_to(at.clamp(rect.position, rect.end))
 			if gap < .65:
@@ -195,7 +201,8 @@ func _at_seam(p: Vector2, q: Vector2) -> bool:
 	return false
 
 
-func _outer_skirt(polygon: PackedVector2Array, depth: float) -> void:
+func _outer_skirt(polygon: PackedVector2Array, depth: float, cap:bool) -> void:
+	filling_crossing=cap
 	for i in polygon.size():
 		var a := polygon[i-1]
 		var b := polygon[i]
@@ -203,7 +210,9 @@ func _outer_skirt(polygon: PackedVector2Array, depth: float) -> void:
 			continue
 		var count := maxi(1,ceili(a.distance_to(b)/.25))
 		for j in range(count+1):
-			var p := _road_point(a.lerp(b,float(j)/count))
+			var at:=a.lerp(b,float(j)/count)
+			var p := _road_point(at)
+			p+=inverse.basis*Vector3.UP*preload("junction_profile.gd").adjustment(seams,at,cap)
 			var v := _vertex(p,Vector2(p.x,p.z),0.)
 			_vertex(p-Vector3.UP*depth,Vector2(p.x,p.z),0.)
 			if j:
@@ -250,6 +259,9 @@ func _assemble(top_count: int) -> ArrayMesh:
 		channels = _reference_channels()
 	coordinates = channels.coordinates
 	var uv2: PackedVector2Array = channels.uv2
+	# The paired side vertices encode depth below the top edge in metres.
+	for i in range(top_vertex_count+1,vertices.size(),2):
+		uv2[i].y=1.+(frame.basis*(vertices[i-1]-vertices[i])).length()
 	var colors: PackedFloat32Array = channels.colors
 	var route: PackedFloat32Array = channels.route
 	var kinds: PackedFloat32Array = channels.kinds
@@ -262,7 +274,7 @@ func _assemble(top_count: int) -> ArrayMesh:
 		arrays[Mesh.ARRAY_CUSTOM1] = colors
 		flags = (Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT) | (Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM1_SHIFT)
 		arrays[Mesh.ARRAY_CUSTOM3] = directions
-		flags |= Mesh.ARRAY_CUSTOM_RG_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM3_SHIFT
+		flags |= (Mesh.ARRAY_CUSTOM_RGBA_FLOAT if directions.size()==vertices.size()*4 else Mesh.ARRAY_CUSTOM_RG_FLOAT) << Mesh.ARRAY_FORMAT_CUSTOM3_SHIFT
 	if is_route:
 		arrays[Mesh.ARRAY_CUSTOM2] = route
 		flags |= Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM2_SHIFT
@@ -380,6 +392,12 @@ func _road(curve: Curve3D, joints: PackedVector3Array) -> void:
 				_triangle(prev - 1, prev, id)
 				_triangle(prev - 1, id, id - 1)
 	if custom_outline and ends.is_zero_approx() and width_samples.is_empty():
+		# The editable footprint is sparse. Retain the actual projected
+		# shoulder samples for the slab walls, including mid-span slopes.
+		wall_loop=outline.duplicate()
+		var opposite:=right_edge.duplicate()
+		opposite.reverse()
+		wall_loop.append_array(opposite)
 		outline.clear()
 		right_edge.clear()
 		for j in points.size():
@@ -518,14 +536,44 @@ func _stitch(upper: PackedInt32Array, lower: PackedInt32Array) -> void:
 
 func _skirt(depth: float) -> void:
 	var start := vertices.size()
-	for p in outline:
+	var wall:=outline if wall_loop.is_empty() else wall_loop
+	for p in wall:
 		_vertex(p, Vector2(p.x, p.z), 0.0)
 		_vertex(p - Vector3.UP * depth, Vector2(p.x, p.z), 0.0)
-	for i in outline.size():
-		var a := start + i * 2
-		var b := start + (i + 1) % outline.size() * 2
-		indices.append_array(PackedInt32Array([a, b, b+1, a, b+1, a+1]))
+	indices.append_array(_wall_indices(start,wall.size()))
 
+
+# A sampled PCGODOT strip has an existing top and material. Use its exact
+# perimeter, including both end rows, to close the exposed slab downwards.
+static func close_strip(tool:SurfaceTool,columns:int,down:Vector3) -> void:
+	var arrays:=tool.commit_to_arrays()
+	var points:PackedVector3Array=arrays[Mesh.ARRAY_VERTEX]
+	if columns<2 or points.size()<columns*2 or points.size()%columns!=0:return
+	var last:=points.size()-columns
+	var loop:=PackedInt32Array()
+	for j in columns:loop.append(j)
+	for i in range(columns*2-1,points.size(),columns):loop.append(i)
+	for j in range(points.size()-2,last-1,-1):loop.append(j)
+	for i in range(last-columns,0,-columns):loop.append(i)
+	var first:=points.size()
+	for i in loop.size():
+		var id:=loop[i]
+		var next:=loop[(i+1)%loop.size()]
+		var outside:=down.cross(points[next]-points[id]).normalized()
+		tool.set_normal(outside)
+		tool.set_uv(arrays[Mesh.ARRAY_TEX_UV][id])
+		tool.set_uv2(arrays[Mesh.ARRAY_TEX_UV2][id])
+		tool.add_vertex(points[id])
+		tool.add_vertex(points[id]+down)
+	for index in _wall_indices(first,loop.size()):tool.add_index(index)
+
+static func _wall_indices(first:int,count:int) -> PackedInt32Array:
+	var result:=PackedInt32Array()
+	for i in count:
+		var a:=first+i*2
+		var b:=first+(i+1)%count*2
+		result.append_array(PackedInt32Array([a,b,b+1,a,b+1,a+1]))
+	return result
 
 func _reference_channels() -> Dictionary:
 	var uv2 := PackedVector2Array()
@@ -539,13 +587,15 @@ func _reference_channels() -> Dictionary:
 	var colors := PackedFloat32Array()
 	var directions := PackedFloat32Array()
 	var blends := []
+	var stride:=2
 	for seam in seams:
+		if seam.has("cut_normal"):stride=4
 		if seam.blend and seam.distance>0.:
 			blends.append(seam)
 	if not blends.is_empty():
 		kinds.resize(vertices.size()*4)
 		colors.resize(vertices.size()*4)
-		directions.resize(vertices.size()*2)
+		directions.resize(vertices.size()*stride)
 	for i in vertices.size():
 		var world := frame * vertices[i]
 		var at := Vector2(world.x, world.z)
@@ -554,6 +604,7 @@ func _reference_channels() -> Dictionary:
 		if is_route and i < top_vertex_count and borders[i] >= 0.:
 			var fade := 1.
 			for join in seams:
+				if join.has("cut_normal"):continue
 				var window: Rect2 = join.rect
 				var distance := at.distance_to(at.clamp(window.position,window.end))
 				var reach:float=join.distance
@@ -572,12 +623,24 @@ func _reference_channels() -> Dictionary:
 			var gap := at.distance_to(at.clamp(rect.position,rect.end))
 			# Carry complete style data one extra grid diagonal beyond the
 			# last visible vertex so interpolation cannot morph the finish ID.
+			if not seam.get("cap",false) and seam.has("outward") and (at-seam.portal).dot(seam.outward)<-.001:continue
 			var normalized:float=gap/seam.distance
-			if normalized>=best or gap>seam.distance+.48:continue
+			var mix_amount:=1.-smoothstep(.028,1.,normalized)
+			if seam.has("cut_normal"):
+				if seam.cap!=(borders[i]<0.) or gap>(.001 if seam.cap else seam.distance+.5):continue
+				var d:=preload("junction_profile.gd").field(seam,at)
+				if d < -maxf(.5,seam.softness*.5)-.42:continue
+				normalized=gap-d*.001
+				mix_amount=clampf(.5+d/maxf(1.,seam.softness),0.,1.)
+			elif gap>seam.distance+.48:continue
+			if normalized>=best:continue
 			best=normalized
 			var axis:=Vector2.from_angle(deg_to_rad(seam.tile_angle))
-			directions[2*i]=axis.x
-			directions[2*i+1]=axis.y
+			directions[stride*i]=axis.x
+			directions[stride*i+1]=axis.y
+			if stride==4:
+				directions[stride*i+2]=2.+seam.wear if seam.has("lip") else float(seam.has("cut_normal"))
+				directions[stride*i+3]=-absf(seam.lip) if seam.has("lip") else minf(1.,seam.get("softness",0.))
 			var style: Vector4 = seam.style
 			var tint: Color = seam.tint
 			var offset := i*4
@@ -586,6 +649,6 @@ func _reference_channels() -> Dictionary:
 			colors[offset] = tint.r
 			colors[offset+1] = tint.g
 			colors[offset+2] = tint.b
-			colors[offset+3] = 1.-smoothstep(.028,1.,normalized)
+			colors[offset+3] = mix_amount
 	return {"coordinates":coordinates, "uv2":uv2, "route":route, "kinds":kinds,
 		"colors":colors, "directions":directions}

@@ -13,6 +13,9 @@ func _ready() -> void:
 	if not DIMS.has(source):source=str(name).rstrip("0123456789")
 	if not DIMS.has(source) or has_node("AsphaltDeck"):return
 	var spec: Vector4 = DIMS[source]
+	# The wearing course is geometry on both the span and its collision box.
+	# Recess the overlap by a millimetre to keep the approach from z-fighting.
+	spec.z+=(Surface.Course.ROAD_BASE+Surface.Course.TAR-.001)/global_basis.y.length()
 	var half_length := spec.x*.5
 	var half_width := spec.y*.5
 	var depth := .215
@@ -46,7 +49,7 @@ func _ready() -> void:
 	material.set_shader_parameter("finish",4)
 	material.set_shader_parameter("roadway",true)
 	material.set_shader_parameter("markings",0 if source=="MarketStoneBridge" else 3)
-	material.set_shader_parameter("draw_lift",.039)
+	material.set_shader_parameter("draw_lift",0.)
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	st.set_custom_format(2,SurfaceTool.CUSTOM_RGBA_FLOAT)

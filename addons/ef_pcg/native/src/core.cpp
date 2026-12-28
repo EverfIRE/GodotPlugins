@@ -73,6 +73,26 @@ struct Join {
     Vector2 axis;
     Vector4 style;
     Color tint;
+    bool cut=false, cap=false;
+    Vector2 center, normal, handles, outward, portal;
+    double mouth_width=0;
+    double half=0, softness=0, wear=0, lip=0;
+    bool mineral=false;
+    // The two interior cubic ordinates independently control end tangents.
+    // The abscissae divide the span into thirds, so t is linear in X.
+    double along(Vector2 v) const {
+        double x=normal.cross(v), t=std::clamp(.5+.5*x/half,0.,1.);
+        double bend=3.*t*(1.-t)*((1.-t)*handles.x+t*handles.y);
+        return v.dot(normal)-bend-wear*(.011*std::sin(8.7*x+.35)+.008*std::sin(13.2*x-1.6));
+    }
+    double field(Vector2 at) const {
+        Vector2 v=at-center;
+        double x=normal.cross(v);
+        double d=along(v);
+        if (!cap) return -d;
+        double side=mouth_width>0 ? mouth_width-std::abs(outward.cross(v)) : half-std::abs(x);
+        return std::min(d,side+.025);
+    }
 };
 
 class EFPCGCore : public RefCounted {
@@ -87,6 +107,10 @@ protected:
                              &EFPCGCore::select_regions);
         ClassDB::bind_method(D_METHOD("surface_channels","points","distances","local_uv","frame","settings"),
                              &EFPCGCore::surface_channels);
+        ClassDB::bind_method(D_METHOD("joint_relief","points","indices","borders","frame","gate"), &EFPCGCore::joint_relief);
+        ClassDB::bind_method(D_METHOD("path_indices","count","closed","points","spans"), &EFPCGCore::path_indices);
+        ClassDB::bind_method(D_METHOD("transform_path","triples","weights","edit"), &EFPCGCore::transform_path);
+        ClassDB::bind_method(D_METHOD("approach","outline","origin","outward","reach"), &EFPCGCore::approach);
         ClassDB::bind_method(D_METHOD("smooth_path","handles","closed","weights","strength"),
                              &EFPCGCore::smooth_path);
     }
@@ -192,6 +216,56 @@ public:
         return output;
     }
 
+    // Distances are positive on asphalt, even when concrete owns the cap.
+    // Each gate only edits its own strip or cap, never an opposing arm.
+    Dictionary joint_relief(const PackedVector3Array &points, const PackedInt32Array &indices,
+                            const PackedFloat32Array &borders, Transform3D frame, const Dictionary &gate) const {
+        Join j{};
+        j.normal=gate.get("cut_normal",Vector2());
+        j.center=gate.get("center",Vector2());
+        j.handles=gate.get("handles",Vector2());
+        j.outward=gate.get("outward",Vector2());
+        j.portal=gate.get("portal",Vector2());
+        j.area=gate.get("rect",Rect2());
+        j.length=gate.get("distance",0.);
+        j.half=gate.get("half",0.);
+        j.mouth_width=gate.get("mouth_width",0.);
+        j.wear=gate.get("wear",0.);
+        j.cap=gate.get("cap",false);
+        const bool tar=gate.get("asphalt",false);
+        if (!(j.half>.001 && j.mouth_width>.001) || points.size()!=borders.size() ||
+            !frame.is_finite() || indices.size()%3 || points.is_empty()) return {};
+        PackedVector2Array profile;
+        PackedInt32Array faces,active;
+        profile.resize(points.size());
+        auto *values=profile.ptrw();
+        const float *edge=borders.ptr();
+        for (int64_t i=0;i<points.size();++i) {
+            values[i]=Vector2(tar?1.f:-1.f,0.f);
+            if (j.cap!=(edge[i]<0)) continue;
+            const Vector3 p=frame.xform(points[i]);
+            const Vector2 at(p.x,p.z);
+            if (!j.cap && (at-j.portal).dot(j.outward)<-.001) continue;
+            if (at.distance_to(at.clamp(j.area.position,j.area.get_end()))>(j.cap?.001:j.length+.5)) continue;
+            const real_t d=real_t(j.field(at)*(tar?-1.:1.));
+            values[i]=Vector2(d,1.f);
+            if (tar ? d<.56f : d>-.016f) active.append(int32_t(i));
+        }
+        const auto *ix=indices.ptr();
+        for (int64_t i=0;i<indices.size();i+=3) {
+            for(int k=0;k<3;++k) if(ix[i+k]<0 || ix[i+k]>=points.size()) return {};
+            const Vector2 a=values[ix[i]],b=values[ix[i+1]],c=values[ix[i+2]];
+            if (std::max({a.y,b.y,c.y})<=0) continue;
+            const float lo=std::min({a.x,b.x,c.x}),hi=std::max({a.x,b.x,c.x});
+            if (hi>-.016f && lo<.56f) faces.append(int32_t(i));
+        }
+        Dictionary result;
+        result["profile"]=profile;
+        result["faces"]=faces;
+        result["active"]=active;
+        return result;
+    }
+
     // One pass over contiguous surface buffers. Seam dictionaries are unpacked
     // once per mesh, not once per vertex. All per-call scratch is local.
     Dictionary surface_channels(const PackedVector3Array &points,const PackedFloat32Array &borders,
@@ -202,7 +276,7 @@ public:
         const double width=settings.get("width",0.);
         const PackedVector2Array samples=settings.get("widths",PackedVector2Array());
         const Array seams=settings.get("seams",Array());
-        bool any_blend=false;
+        bool any_blend=false, any_cut=false;
         std::vector<Join> joins;
         for (int64_t i=0;i<seams.size();++i) {
             if (seams[i].get_type()!=Variant::DICTIONARY) return {};
@@ -210,10 +284,28 @@ public:
             Join j{};
             j.area=d.get("rect",Rect2());
             j.length=d.get("distance",0.0);
-            if (!(j.length>0)) continue;
+            j.outward=d.get("outward",Vector2());
+            j.portal=d.get("portal",Vector2());
+            j.mouth_width=d.get("mouth_width",0.);
+            j.cut=d.has("cut_normal");
+            if (j.cut) {
+                j.normal=d["cut_normal"];
+                j.center=d.get("center",Vector2());
+                j.handles=d.get("handles",Vector2());
+                j.half=d.get("half",0.);
+                j.cap=d.get("cap",false);
+                j.softness=d.get("softness",0.);
+                j.mineral=d.has("lip");
+                j.lip=d.get("lip",0.);
+                j.wear=d.get("wear",0.);
+                if (!(j.half>.001) || !j.center.is_finite() || !j.normal.is_finite() ||
+                    !j.handles.is_finite() || !std::isfinite(j.softness)) return {};
+            }
+            if (!j.cut && !(j.length>0)) continue;
             j.blend=d.get("blend",false);
             if (j.blend) {
                 any_blend=true;
+                any_cut|=j.cut;
                 const double rad=double(d.get("tile_angle",0.0))*0.01745329251994329577;
                 j.axis=Vector2::from_angle(real_t(rad));
                 j.style=d.get("style",Vector4());
@@ -225,7 +317,7 @@ public:
         PackedFloat32Array road,kinds,colors,axes;
         uv2.resize(n);
         if (route) road.resize(4*n);
-        if (any_blend) { kinds.resize(4*n); colors.resize(4*n); axes.resize(2*n); }
+        if (any_blend) { kinds.resize(4*n); colors.resize(4*n); axes.resize((any_cut?4:2)*n); }
         const auto *xyz=points.ptr();
         const float *edges=borders.ptr();
         auto *coords=uv.ptrw(), *extra=uv2.ptrw();
@@ -238,12 +330,27 @@ public:
             extra[i]=Vector2(edges[i], i>=top ? 1 : 0);
             const bool painted=route && i<top && edges[i]>=0;
             const Join *best=nullptr;
-            double distance=INFINITY, visibility=1.;
+            double distance=INFINITY, visibility=1., mix=0.;
             if (painted || any_blend) for (const Join &j:joins) {
                 const double gap=at.distance_to(at.clamp(j.area.position,j.area.get_end()));
+                // Only the outgoing strip belongs to this arm, including through roads.
+                if (!j.cap && (at-j.portal).dot(j.outward)<-.001) continue;
+                if (j.cut) {
+                    if (j.cap!=(edges[i]<0) || gap>(j.cap?.001:j.length+.5)) continue;
+                    const double d=j.field(at);
+                    if (d < -std::max(.5,j.softness*.5)-.42) continue;
+                    const double priority=gap-d*.001;
+                    if (priority<distance) {
+                        best=&j;
+                        distance=priority;
+                        mix=std::clamp(.5+d/std::max(1.,j.softness),0.,1.);
+                    }
+                    continue;
+                }
                 if (painted && gap<j.length) visibility=std::min(visibility,fade(.04*j.length,j.length,gap));
                 if (j.blend && gap<=j.length+.48 && gap/j.length<distance) {
                     distance=gap/j.length;
+                    mix=1.-fade(.028,1.,distance);
                     best=&j;
                 }
             }
@@ -254,10 +361,15 @@ public:
             }
             coords[i]=at;
             if (best) {
-                dir[i*2]=best->axis.x; dir[i*2+1]=best->axis.y;
+                const auto base=i*(any_cut?4:2);
+                dir[base]=best->axis.x; dir[base+1]=best->axis.y;
+                if (best->cut) {
+                    dir[base+2]=best->mineral ? float(2.+best->wear) : 1.f;
+                    dir[base+3]=best->mineral ? float(-std::abs(best->lip)) : float(std::min(1.,best->softness));
+                }
                 for (int j=0;j<4;++j) st[4*i+j]=best->style[j];
                 tint[4*i]=best->tint.r; tint[4*i+1]=best->tint.g; tint[4*i+2]=best->tint.b;
-                tint[4*i+3]=float(1.-fade(.028,1.,distance));
+                tint[4*i+3]=float(mix);
             }
         }
         Dictionary out;
@@ -268,6 +380,71 @@ public:
 
     // Curve3D stores triples of incoming handle, outgoing handle and position.
     // Only horizontal components are smoothed. Compute simultaneous updates.
+    // Canonical union. Closed last spans wrap to zero. An open path has no
+    // trailing segment. Shared ends appear once even with mixed point/edge picks.
+    PackedInt32Array path_indices(int64_t count, bool closed, const PackedInt32Array &points,
+                                  const PackedInt32Array &spans) const {
+        PackedInt32Array out;
+        if (count<2 || count>1000000) return out;
+        std::vector<uint8_t> visited(count,0);
+        auto take=[&](int i) {
+            if (i>=0 && i<count && !visited[i]) { visited[i]=1; out.append(i); }
+        };
+        for (int i:points) take(i);
+        for (int i:spans) if (i>=0 && i<(closed?count:count-1)) {
+            take(i);
+            take(i+1==count?0:i+1);
+        }
+        return out;
+    }
+
+    // Apply a single affine edit to Curve3D's position/relative handle triples.
+    // All input comes from the immutable drag snapshot, never the last preview.
+    PackedVector3Array transform_path(PackedVector3Array triples, const Dictionary &weights,
+                                      Transform3D edit) const {
+        if (triples.size()%3 || !edit.is_finite()) return triples;
+        const auto keys=weights.keys();
+        auto *v=triples.ptrw();
+        for (int64_t j=0;j<keys.size();++j) {
+            if (keys[j].get_type()!=Variant::INT) continue;
+            const int64_t i=keys[j];
+            if (i<0 || i>=triples.size()/3) continue;
+            const double w=weights[keys[j]];
+            if (!std::isfinite(w) || w<=0.) continue;
+            const auto weight=real_t(std::min(1.,w));
+            auto *p=v+i*3;
+            for (int k=0;k<2;++k) p[k]=p[k].lerp(edit.basis.xform(p[k]),weight);
+            p[2]=p[2].lerp(edit.xform(p[2]),weight);
+        }
+        return triples;
+    }
+
+    // Cut a branch against the actual polygon edge. Orient the outward normal
+    // using the approach direction, independent of path order and winding.
+    Dictionary approach(const PackedVector2Array &outline, Vector2 origin, Vector2 outward,
+                        double reach) const {
+        Dictionary result;
+        if (outline.size()<3 || !origin.is_finite() || !outward.is_finite() ||
+            outward.length_squared()<1e-10 || !std::isfinite(reach) || reach<=0.) return result;
+        const Vector2 dir=outward.normalized();
+        double best=reach;
+        for (int64_t i=0;i<outline.size();++i) {
+            const Vector2 a=outline[i], edge=outline[(i+1)%outline.size()]-a;
+            const double det=dir.cross(edge);
+            if (std::abs(det)<1e-6) continue;
+            const double d=(origin-a).cross(edge)/det;
+            const double t=(a-origin).cross(dir)/det;
+            if (t<-.00001 || t>1.00001 || d<-.06 || d>best) continue;
+            best=d;
+            Vector2 n(-edge.y,edge.x);
+            n.normalize();
+            if (n.dot(dir)<0) n=-n;
+            result["position"]=origin-dir*real_t(d);
+            result["normal"]=n;
+        }
+        return result;
+    }
+
     PackedVector3Array smooth_path(PackedVector3Array handles,bool closed,const Dictionary &weights,double strength) const {
         const int64_t n=handles.size()/3;
         if (handles.size()%3 || n<3 || !(strength>0) || !std::isfinite(strength)) return handles;
