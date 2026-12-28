@@ -51,7 +51,7 @@ python package.py
 python tests/verify.py --godot "C:/Godot/Godot_v4.8-stable_win64_console.exe" --packages packages
 ```
 
-测试程序将压缩包解到临时工程，检查每个插件单独启用与五个一起启用的情况。它会切换主屏、编辑和保存示例、检查引用跳转、运行任务试演，并执行运行时测试。
+测试程序将压缩包解到临时工程，检查每个插件单独启用与五个一起启用的情况。它会切换主屏、编辑和保存示例、检查引用跳转、运行任务试演，验证 PCG 场景保存与重建，并执行运行时测试。
 
 完成一次工程导入后，可运行 `godot --headless --path . --script tests/benchmark.gd`。脚本比较同一能力在两个后端的激活耗时，并测试一万条记录下的物品搜索、标签查询和任务路由。结果取五轮中位数，不含索引建立开销。
 

@@ -79,7 +79,10 @@ func prepare(path: Surface) -> void:
 	for i in curve.point_count:
 		points.append([curve.get_point_position(i), curve.get_point_in(i), curve.get_point_out(i), curve.get_point_tilt(i)])
 	var road := town.get_node("RoadNetwork")
-	var spec := [path.global_transform, points, curve.closed, curve.bake_interval, path._joint_directions(),
+	# A reused page bypasses Surface.rebuild(). Restore its end tangents too,
+	# or a continuous seam becomes a new junction on the second bake.
+	var joints := path._joint_directions()
+	var spec := [path.global_transform, points, curve.closed, curve.bake_interval, joints,
 		path.is_visible_in_tree(), path.is_plaza, path.width, path.terminal_widths, path.width_blend, path.follow_ground, path.surface_offset,
 		path.thickness, path.collision_enabled, path.grade_terrain, path.datum, path.join_network,
 		path.grade_profile, path.grade_blend, path.grade_smoothing,
@@ -94,6 +97,7 @@ func prepare(path: Surface) -> void:
 	var data := Bake.read_file(info.file, base)
 	if not data or not data.has_meta("part"):
 		return
+	path.joints = joints
 	path.baked_part = data.get_meta("part").duplicate()
 	# A nearby footprint can change without touching the actual curb.
 	# Track inputs in the index, address payloads only by geometry.
