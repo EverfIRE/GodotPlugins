@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "abilities": [
+    {
+      "id": "demo.pulse",
+      "name": "脉冲",
+      "description": "基础能力示例，可在试算窗口覆盖强度。",
+      "category": "通用",
+      "color": "#4EBCA5",
+      "attributes": [
+        {
+          "key": "power",
+          "name": "强度",
+          "value": 12
+        }
+      ],
+      "tags": [
+        {
+          "key": "Ability.Active",
+          "mode": "owned"
+        },
+        {
+          "key": "Demo.Pulse",
+          "mode": "owned"
+        }
+      ],
+      "events": [],
+      "effects": [
+        {
+          "id": "impact",
+          "name": "脉冲冲击",
+          "type": "damage",
+          "phase": "main",
+          "target": "target",
+          "key": "power",
+          "formula": "power",
+          "delay": 0.15,
+          "duration": 0,
+          "interval": 0,
+          "stacks": 1,
+          "stacking": "refresh",
+          "condition": ""
+        }
+      ],
+      "chains": [],
+      "queries": [],
+      "costs": [],
+      "cues": [],
+      "phases": [
+        {
+          "id": "main",
+          "name": "执行",
+          "duration": 0.5,
+          "condition": ""
+        }
+      ]
+    }
+  ],
+  "tag_dictionary": {
+    "Demo.Pulse": "脉冲"
+  }
+}

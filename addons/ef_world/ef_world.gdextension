@@ -1,0 +1,9 @@
+[configuration]
+entry_symbol = "ef_world_init"
+compatibility_minimum = "4.6"
+reloadable = true
+
+[libraries]
+windows.x86_64 = "res://addons/ef_world/bin/ef_world.dll"
+android.arm64 = "res://addons/ef_world/bin/libef_world.arm64-v8a.so"
+android.x86_64 = "res://addons/ef_world/bin/libef_world.x86_64.so"

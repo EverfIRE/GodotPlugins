@@ -1,0 +1,9 @@
+.godot/
+workshop_data/
+.build/
+dist/
+*.tmp
+*.log
+*.pdb
+*.exp
+*.lib

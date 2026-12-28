@@ -1,0 +1,111 @@
+@tool
+extends EditorPlugin
+
+# Installed last by verify.py in an isolated project.
+var failures:=0
+func _enter_tree():
+	run.call_deferred()
+
+func check(ok:bool,detail:String):
+	if not ok:
+		failures+=1
+		push_error(detail)
+
+func frames(count:=3):
+	for i in count:await get_tree().process_frame
+
+func run():
+	await frames(10)
+	var loaded:={}
+	for id in ["ability","items","tags","world"]:
+		var group:String="ef_"+id
+		if not FileAccess.file_exists("res://addons/"+group+"/plugin.cfg"):continue
+		var plugin=get_tree().get_first_node_in_group(group)
+		check(plugin!=null,group+" missing")
+		if not plugin:continue
+		loaded[id]=plugin
+		EditorInterface.set_main_screen_editor(plugin.TITLE)
+		await frames()
+		var screen=plugin.screen
+		check(screen.is_visible_in_tree() and screen.size.x>100,group+" hidden")
+		check(screen.doc.read_error=="",group+" catalog "+screen.doc.read_error)
+		match id:
+			"ability":
+				var api=screen.API.new()
+				api.configure(screen.doc.catalog)
+				check(api.backend()=="cpp","ability backend")
+				check(screen.doc.ability.id=="demo.pulse","initial ability")
+				for tab in 6:
+					screen.switch_tab(tab)
+					await frames(1)
+				screen.simulate()
+				await frames()
+				check(screen.modal.visible,"ability simulation")
+				screen.ui.close()
+				screen.open_dictionary()
+				await frames()
+				screen.ui.close()
+			"items":
+				check(screen.library.native!=null and screen.library.rows==[0],"item index")
+				screen.search.text="脉冲"
+				screen.refresh_list(false)
+				check(screen.library.rows==[0],"localized search")
+				screen.search.text="absent"
+				screen.refresh_list(false)
+				check(screen.library.rows.is_empty(),"item filter")
+				screen.reset_filters()
+				screen.binds.simulate(0)
+				await frames()
+				check(screen.modal.visible,"binding simulation")
+				screen.ui.close()
+				var api=screen.I.API.new()
+				api.configure(screen.source.doc.catalog)
+				var lib=screen.I.new()
+				check(lib.configure(screen.doc.data,api).is_empty() and lib.backend()=="cpp","item backend")
+				check(lib.plan_trigger("demo.crystal","use").ok,"item plan")
+				screen.change("name","新晶石")
+				screen.save()
+				check(not screen.doc.dirty and screen.I.read().items[0].name=="新晶石","item save")
+				check(plugin.Seed.ensure()==OK and screen.I.read().items[0].name=="新晶石","preserve existing data")
+			"tags":
+				check(screen.browser.native!=null,"tag backend")
+				check(screen.browser.refs.has("Demo.Pulse"),"direct references")
+				screen.browser._search("脉冲")
+				check(screen.browser.items.has("Demo.Pulse"),"tag search")
+				check(screen.doc.edit_tag("Demo.Pulse","Demo.Wave","波动")=="","rename")
+				screen.open_dictionary()
+				check(screen.browser.refs.has("Demo.Wave"),"rename references")
+				screen.step(false)
+				check(screen.browser.refs.has("Demo.Pulse"),"undo")
+				screen.step(true)
+				screen.save()
+				check(not screen.doc.dirty and screen.D.API.load_catalog().data.tag_dictionary.has("Demo.Wave"),"tag save")
+			"world":
+				check(screen.sim.backend()=="cpp","world backend")
+				check(screen.validate(),"world validation")
+				for page in 7:
+					screen.switch(page)
+					await frames(2)
+					if page==3:
+						check(screen.sim.advance(),"dialogue")
+						screen.sim.fire("search.completed",{"site_id":"demo.point"})
+						check(screen.sim.status=="finished","world rehearsal")
+				screen.switch(0)
+				screen.edit("rename",func():screen.doc.raw.intro.name="任务开始")
+				screen.save()
+				check(not screen.doc.dirty and screen.Lib.read().objects[0].name=="任务开始","world save")
+		print("DOCK ",group," ",screen.size)
+	if loaded.size()==4:
+		loaded.world.screen.jump("item","demo.crystal")
+		await frames()
+		check(loaded.items.screen.is_visible_in_tree() and loaded.items.screen.linked(),"item linking")
+		loaded.items.screen.to_source("demo.pulse")
+		await frames()
+		check(loaded.ability.screen.is_visible_in_tree(),"ability linking")
+		check(loaded.ability.screen.doc.catalog.tag_dictionary.has("Demo.Wave"),"cross-editor reload")
+		loaded.ability.screen.attach()
+		await frames()
+		check(loaded.items.screen.is_visible_in_tree() and loaded.items.screen.modal.visible,"ability to item")
+		loaded.items.screen.ui.close()
+	print("PROBE_DONE ",loaded.size()," failures=",failures)
+	get_tree().quit(failures)

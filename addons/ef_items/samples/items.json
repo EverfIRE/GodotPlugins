@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "id": "demo.crystal",
+      "name": "脉冲晶石",
+      "kind": "item",
+      "description": "使用时触发脉冲。",
+      "rarity": "fine",
+      "icon": "gem",
+      "scene": "",
+      "price": 12,
+      "weight": 0.2,
+      "tags": [
+        "Demo.Crystal"
+      ],
+      "properties": {
+        "type": "tool",
+        "stack": 99,
+        "trade": true
+      },
+      "bindings": [
+        {
+          "ability_id": "demo.pulse",
+          "trigger": "use",
+          "enabled": true,
+          "overrides": {
+            "power": 18
+          }
+        }
+      ]
+    }
+  ]
+}

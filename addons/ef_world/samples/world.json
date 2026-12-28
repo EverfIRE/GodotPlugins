@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "objects": [
+    {
+      "id": "intro",
+      "kind": "对话",
+      "name": "出发",
+      "text": "去观测站寻找信号。",
+      "map": "示例地图"
+    },
+    {
+      "id": "search",
+      "kind": "事件",
+      "event": "search.completed",
+      "name": "搜索观测站",
+      "filter": {
+        "site_id": "demo.point"
+      },
+      "count": 1,
+      "map": "示例地图"
+    },
+    {
+      "id": "end",
+      "name": "信号已确认",
+      "kind": "结局"
+    }
+  ],
+  "links": [
+    {
+      "id": "a",
+      "from": "intro",
+      "to": "search",
+      "port": "next",
+      "label": ""
+    },
+    {
+      "id": "b",
+      "from": "search",
+      "to": "end",
+      "port": "next",
+      "label": ""
+    }
+  ],
+  "boards": [
+    {
+      "id": "main",
+      "name": "行前任务",
+      "entry": "intro",
+      "pos": {
+        "intro": [
+          0,
+          0
+        ],
+        "search": [
+          330,
+          0
+        ],
+        "end": [
+          660,
+          0
+        ]
+      }
+    }
+  ]
+}

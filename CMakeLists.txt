@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.22)
+project(everfire_workshops LANGUAGES CXX)
+foreach(plugin ability items tags world)
+    add_subdirectory(addons/ef_${plugin}/native)
+endforeach()
