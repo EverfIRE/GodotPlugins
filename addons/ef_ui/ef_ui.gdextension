@@ -1,0 +1,9 @@
+[configuration]
+entry_symbol = "ef_ui_init"
+compatibility_minimum = "4.6"
+reloadable = true
+
+[libraries]
+windows.x86_64 = "res://addons/ef_ui/bin/ef_ui.dll"
+android.arm64 = "res://addons/ef_ui/bin/libef_ui.arm64-v8a.so"
+android.x86_64 = "res://addons/ef_ui/bin/libef_ui.x86_64.so"

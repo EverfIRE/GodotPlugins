@@ -1,4 +1,5 @@
 """Produce one reproducible, self-contained addon zip for each editor."""
+import argparse
 import hashlib
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
@@ -7,8 +8,18 @@ ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "packages"
 OUT.mkdir(exist_ok=True)
 (OUT / ".gdignore").touch()
+keys = ("ability", "items", "tags", "world", "pcg", "ui")
+parser = argparse.ArgumentParser()
+parser.add_argument("--only", choices=["ef_" + key for key in keys])
+target = parser.parse_args().only
+checksum_file = OUT / "SHA256SUMS"
 checksums = []
-for key in ("ability", "items", "tags", "world", "pcg"):
+if target and checksum_file.exists():
+    checksums = [line for line in checksum_file.read_text("ascii").splitlines(True)
+                 if not line.strip().endswith("  " + target + ".zip")]
+for key in keys:
+    if target and "ef_" + key != target:
+        continue
     name = "ef_" + key
     base = ROOT / "addons" / name
     for path in ("LICENSE", "plugin.cfg", "plugin.gd", "README.md", name + ".gdextension",

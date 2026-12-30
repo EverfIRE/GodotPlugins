@@ -14,6 +14,16 @@ func check(ok:bool,detail:String):
 func frames(count:=3):
 	for i in count:await get_tree().process_frame
 
+func ui_key(screen,code:Key,ctrl:=false):
+	for pressed in [true,false]:
+		var event:=InputEventKey.new()
+		event.keycode=code
+		event.physical_keycode=code
+		event.ctrl_pressed=ctrl
+		event.pressed=pressed
+		screen.get_viewport().push_input(event,true)
+	await frames(2)
+
 func probe_pcg(plugin):
 	# The PCG workbench is a 3D editor dock. Exercise its actual menu signals.
 	for worker in [&"EFPCGCore",&"EFPCGRaster",&"EFPCGClusters",&"EFPCGMeadow"]:
@@ -69,7 +79,7 @@ func probe_pcg(plugin):
 func run():
 	await frames(10)
 	var loaded:={}
-	for id in ["ability","items","tags","world","pcg"]:
+	for id in ["ability","items","tags","world","pcg","ui"]:
 		var group:String="ef_"+id
 		if not FileAccess.file_exists("res://addons/"+group+"/plugin.cfg"):continue
 		var plugin=get_tree().get_first_node_in_group(group)
@@ -85,6 +95,31 @@ func run():
 		check(screen.is_visible_in_tree() and screen.size.x>100,group+" hidden")
 		check(screen.doc.read_error=="",group+" catalog "+screen.doc.read_error)
 		match id:
+			"ui":
+				check(screen.canvas.engine.get_class()=="EFUILayout","C++ layout solver")
+				screen.commands.keymap.path="user://probe_ui_keys.json"
+				screen.commands.refresh()
+				screen._add("button")
+				screen._property({"text":"Open","action":"open"})
+				screen._add("label")
+				screen._apply({"x":55.0})
+				check(screen.doc.dirty and screen.canvas.regions.size()==2,"live canvas")
+				EditorInterface.set_main_screen_editor("2D")
+				await frames()
+				EditorInterface.set_main_screen_editor(plugin.TITLE)
+				await frames()
+				var key:String=screen.doc.selected
+				await ui_key(screen,KEY_DELETE)
+				check(not screen.doc.data.canvas.has(key),"Delete after returning to main screen")
+				await ui_key(screen,KEY_Z,true)
+				check(screen.doc.data.canvas.has(key),"undo deletion on main screen")
+				await ui_key(screen,KEY_BACKSPACE)
+				check(not screen.doc.data.canvas.has(key),"Backspace on main screen")
+				await ui_key(screen,KEY_Z,true)
+				screen.save()
+				check(not screen.doc.dirty and screen.export_scene("res://ui_check.tscn")==OK,"UI scene export")
+				screen._reload()
+				check(screen.doc.data.canvas.size()==2,"UI reload")
 			"ability":
 				var api=screen.API.new()
 				api.configure(screen.doc.catalog)
