@@ -94,13 +94,20 @@ bool read_dictionary(const Dictionary &ctx, const Variant &key, Dictionary &out,
     out = isolate ? Dictionary(v).duplicate() : Dictionary(v);
     return true;
 }
-String resolve(const Ability &a, const Dictionary &attrs, Values &vars) {
+String resolve(const Ability &a, const Dictionary &attrs, Values &vars, const Dictionary *defaults = nullptr) {
     vars.resize(a.attributes.size());
     size_t i = 0;
+    if (!defaults && attrs.is_empty()) {
+        // prepare() already validated these numeric slots.
+        for (const auto &attr : a.attributes)
+            vars.data[i++] = double(attr.initial);
+        return {};
+    }
     for (const auto &attr : a.attributes) {
-        auto v = attrs.get(attr.name, attr.initial);
+        auto v = defaults ? attrs.get(attr.name, defaults->get(attr.name, attr.initial))
+                          : attrs.get(attr.name, attr.initial);
         if (!number(v))
-            return u("属性无效 · ") + attr.name;
+            return u("属性无效 · ") + String(attr.name);
         vars.data[i++] = double(v);
     }
     return {};
@@ -119,7 +126,7 @@ Dictionary EFAbilityRuntime::requirements(const Ability &a, const Dictionary &ct
     std::array<Tags, 5> scopes;
     for (size_t i = 0; i < tag_fields.size(); ++i) {
         if (ctx.has(tag_fields[i]) && !tags_from(ctx[tag_fields[i]], scopes[i]))
-            return failure(u("无效的标签集合 · ") + tag_fields[i]);
+            return failure(u("无效的标签集合 · ") + String(tag_fields[i]));
     }
     if (!stacks.is_empty()) {
         const Array keys = stacks.keys();
@@ -176,6 +183,11 @@ Dictionary EFAbilityRuntime::requirements(const Ability &a, const Dictionary &ct
 
 Dictionary EFAbilityRuntime::plan_activation(const String &id, const Dictionary &ctx,
                                                   const String &phase) const {
+    return plan_tuned(id, ctx, phase, empty_dictionary, empty_dictionary);
+}
+
+Dictionary EFAbilityRuntime::plan_tuned(const String &id, const Dictionary &ctx, const String &phase,
+                                        const Dictionary &values, const Dictionary &amounts) const {
     const Ability *a = lookup(id);
     if (!a)
         return failure(u("找不到能力 · ") + id);
@@ -185,7 +197,7 @@ Dictionary EFAbilityRuntime::plan_activation(const String &id, const Dictionary 
     std::array<Dictionary, 3> state;
     for (size_t i = 0; i < pools.size(); ++i)
         if (!read_dictionary(ctx, pools[i], state[i], true))
-            return failure(u("无效的资源集合 · ") + pools[i]);
+            return failure(u("无效的资源集合 · ") + String(pools[i]));
     if (!state[Cooldown].is_empty()) {
         const auto keys = state[Cooldown].keys();
         for (int i = 0; i < keys.size(); ++i) {
@@ -202,7 +214,8 @@ Dictionary EFAbilityRuntime::plan_activation(const String &id, const Dictionary 
             return error;
     }
     Values vars;
-    const auto problem = resolve(*a, state[Attribute], vars);
+    const auto *defaults = values.is_empty() ? nullptr : &values;
+    const auto problem = resolve(*a, state[Attribute], vars, defaults);
     if (!problem.is_empty())
         return failure(problem);
     // Read all expressions against the pre-commit snapshot. Debit only private ledgers.
@@ -212,14 +225,19 @@ Dictionary EFAbilityRuntime::plan_activation(const String &id, const Dictionary 
             return failure(text(gate.error), "costs", cost.index);
         if (gate.number == 0)
             continue;
-        const Value result = cost.amount.run(vars);
+        const auto override_amount = amounts.is_empty() ? Variant() : amounts.get(cost.index, Variant());
+        if (override_amount.get_type() != Variant::NIL && !number(override_amount))
+            return failure(u("无效消耗量"), "costs", cost.index);
+        const Value result = override_amount.get_type() == Variant::NIL
+                                 ? cost.amount.run(vars) : Value{double(override_amount), {}};
         if (!result.ok())
             return failure(text(result.error), "costs", cost.index);
         const double amount = result.number;
         if (amount < 0 || (cost.pool == Stack && std::floor(amount) != amount))
             return failure(u("消耗量须非负，层数须为整数"), "costs", cost.index);
         auto &pool = state[cost.pool];
-        auto before = pool.get(cost.key, cost.slot < 0 ? Variant(0.0) : a->attributes[cost.slot].initial);
+        auto before = pool.get(cost.key, cost.slot < 0 ? Variant(0.0) :
+                (defaults ? Variant(vars.data[cost.slot]) : a->attributes[cost.slot].initial));
         if (!number(before) || double(before) < 0 ||
             (cost.pool == Stack && std::floor(double(before)) != double(before)))
             return failure(u("资源值无效 · ") + cost.key, "costs", cost.index);
@@ -257,6 +275,12 @@ Dictionary EFAbilityRuntime::plan_activation(const String &id, const Dictionary 
 
 Dictionary EFAbilityRuntime::cue_packets(const String &id, const String &trigger, const String &ref,
                                               const Dictionary &ctx) const {
+    return cues_tuned(id, trigger, ref, ctx, empty_dictionary, empty_dictionary);
+}
+
+Dictionary EFAbilityRuntime::cues_tuned(const String &id, const String &trigger, const String &ref,
+                                        const Dictionary &ctx, const Dictionary &values,
+                                        const Dictionary &cues) const {
     const auto *a = lookup(id);
     if (!a)
         return failure(u("找不到能力 · ") + id);
@@ -277,7 +301,7 @@ Dictionary EFAbilityRuntime::cue_packets(const String &id, const String &trigger
     if (match == group->second.end())
         return out;
     Values vars;
-    const auto problem = resolve(*a, attrs, vars);
+    const auto problem = resolve(*a, attrs, vars, values.is_empty() ? nullptr : &values);
     if (!problem.is_empty())
         return failure(problem);
     std::array<Variant, 4> ids;
@@ -291,19 +315,53 @@ Dictionary EFAbilityRuntime::cue_packets(const String &id, const String &trigger
             return failure(text(gate.error), "cues", cue.index);
         if (gate.number == 0)
             continue;
-        const auto amount = cue.amount.run(vars);
-        if (!amount.ok())
-            return failure(text(amount.error), "cues", cue.index);
-        for (const auto &event : cue.packets) {
-            auto packet = event.prototype.duplicate();
+        auto emit_packet = [&](Dictionary packet, double offset, double magnitude) {
             for (size_t k = 0; k < identifiers.size(); ++k)
                 packet[identifiers[k]] = ids[k];
             packet[key_payload] = payload.duplicate(true);
-            packet[key_magnitude] = amount.number;
+            packet[key_magnitude] = magnitude;
             if (single)
                 packets.push_back(packet);
             else
-                ordered.emplace_back(event.offset, std::move(packet));
+                ordered.emplace_back(offset, std::move(packet));
+        };
+        if (cues.is_empty() || !cues.has(cue.index)) {
+            const auto amount = cue.amount.run(vars);
+            if (!amount.ok())
+                return failure(text(amount.error), "cues", cue.index);
+            for (const auto &event : cue.packets)
+                emit_packet(event.prototype.duplicate(), event.offset, amount.number);
+        } else {
+            const auto &entry = cues[cue.index];
+            if (entry.get_type() != Variant::DICTIONARY)
+                return failure(u("无效表现参数"), "cues", cue.index);
+            const Dictionary fields = entry;
+            const auto override_amount = fields.get(key_magnitude, Variant());
+            if (override_amount.get_type() != Variant::NIL && !number(override_amount))
+                return failure(u("无效表现强度"), "cues", cue.index);
+            const auto amount = override_amount.get_type() == Variant::NIL
+                                    ? cue.amount.run(vars) : Value{double(override_amount), {}};
+            if (!amount.ok())
+                return failure(text(amount.error), "cues", cue.index);
+            const auto &first = cue.packets.front();
+            const auto delay = fields.get("delay", first.offset);
+            const auto duration = fields.get("duration", first.prototype.get("duration", 0.0));
+            if (!number(delay) || !number(duration) || double(delay) < 0 || double(duration) < 0)
+                return failure(u("无效表现时间"), "cues", cue.index);
+            auto schedule = [&](const char *event, double at) {
+                auto packet = first.prototype.duplicate();
+                packet["duration"] = duration;
+                packet["offset"] = at;
+                packet["event"] = event;
+                emit_packet(std::move(packet), at, amount.number);
+            };
+            if (double(duration) == 0) {
+                schedule("Executed", double(delay));
+            } else {
+                schedule("OnActive", double(delay));
+                schedule("WhileActive", double(delay));
+                schedule("Removed", double(delay) + double(duration));
+            }
         }
     }
     // Input order already encodes the tie break (row index, then lifecycle).
@@ -317,16 +375,21 @@ Dictionary EFAbilityRuntime::cue_packets(const String &id, const String &trigger
 }
 
 Dictionary EFAbilityRuntime::effect_spec(const String &id, int index, const Dictionary &ctx) const {
+    return effect_tuned(id, index, ctx, empty_dictionary, empty_dictionary);
+}
+
+Dictionary EFAbilityRuntime::effect_tuned(const String &id, int index, const Dictionary &ctx,
+                                          const Dictionary &values, const Dictionary &fields) const {
     const auto *a = lookup(id);
     if (!a)
         return failure(u("找不到能力 · ") + id);
     if (index < 0 || static_cast<size_t>(index) >= a->effects.size())
         return failure(u("未知效果"), "effects", index);
-    Dictionary attrs;
+    Dictionary attrs = empty_dictionary;
     if (!read_dictionary(ctx, pools[Attribute], attrs))
         return failure(u("无效的资源集合 · attributes"));
     Values vars;
-    auto problem = resolve(*a, attrs, vars);
+    auto problem = resolve(*a, attrs, vars, values.is_empty() ? nullptr : &values);
     if (!problem.is_empty())
         return failure(problem);
     const auto &fx = a->effects[index];
@@ -334,13 +397,26 @@ Dictionary EFAbilityRuntime::effect_spec(const String &id, int index, const Dict
     if (!gate.ok())
         return failure(text(gate.error), "effects", index);
     const bool enabled = gate.number != 0;
-    const auto value = enabled ? fx.amount.run(vars) : Value{};
+    const auto override_amount = fields.is_empty() ? Variant() : fields.get(key_magnitude, Variant());
+    if (override_amount.get_type() != Variant::NIL && !number(override_amount))
+        return failure(u("无效效果强度"), "effects", index);
+    const auto value = !enabled ? Value{} : override_amount.get_type() == Variant::NIL
+                                                ? fx.amount.run(vars) : Value{double(override_amount), {}};
     if (!value.ok())
         return failure(text(value.error), "effects", index);
-    auto out = success();
-    out["enabled"] = enabled;
-    out["magnitude"] = value.number;
-    out["effect"] = fx.spec.duplicate(true);
+    Dictionary out;
+    out[key_ok] = true;
+    out[key_error] = blank;
+    out[key_enabled] = enabled;
+    out[key_magnitude] = value.number;
+    auto spec = fx.spec.duplicate(true);
+    if (!fields.is_empty()) {
+        for (const auto &field : effect_fields) {
+            if (fields.has(field))
+                spec[field] = fields[field];
+        }
+    }
+    out[key_effect] = spec;
     return out;
 }
 

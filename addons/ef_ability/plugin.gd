@@ -83,7 +83,8 @@ func check_item_links()->String:
 			for b in item.bindings:
 				if not b is Dictionary or not b.get("ability_id") is String:return "物品绑定有误"
 				if not definitions.has(b.ability_id):return str(item.get("name","物品"))+" 仍引用 "+b.ability_id
-				for attr in b.get("overrides",{}):
-					if not definitions[b.ability_id].attributes.any(func(a):return a.key==attr):
-						return str(item.get("name","物品"))+" 仍引用 "+b.ability_id+" / "+attr
+				var values:Variant=b.get("overrides",{})
+				if not values is Dictionary:return "物品参数有误"
+				var issue:=Screen.API.Parameters.check(definitions[b.ability_id],values)
+				if issue!="":return str(item.get("name","物品"))+" · "+issue
 	return ""

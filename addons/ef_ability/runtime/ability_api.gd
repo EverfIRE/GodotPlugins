@@ -15,6 +15,8 @@ const DEFAULT_PATH := "res://workshop_data/abilities.json"
 const VERSION := 1
 const Tags = preload("gameplay_tags.gd")
 const Rules = preload("ability_rules.gd")
+const Parameters = preload("parameters.gd")
+const EMPTY := {}
 const CueRouter = preload("cue_router.gd")
 const EXTENSIONS := Validator.OPTIONAL
 
@@ -28,6 +30,10 @@ var _cue_index := {}
 const NATIVE_CLASS := &"EFAbilityRuntime"
 var _use_native: bool
 var _runtime: RefCounted
+var _tuned_native:=false
+var _schemas:={}
+var _recent:={}
+var _bound:={}
 
 ## API.new(false) pins the GDScript reference implementation for parity tests and diagnostics.
 func _init(use_native := true) -> void:
@@ -130,6 +136,10 @@ func configure(catalog: Dictionary) -> Array:
 		else:
 			push_warning("原生核心未接受此能力库，改由 GDScript 执行。")
 	_by_id.clear()
+	_schemas.clear()
+	_recent.clear()
+	_bound.clear()
+	_tuned_native=_runtime!=null and _runtime.has_method("effect_tuned")
 	_listeners.clear()
 	_chains.clear()
 	_tag_ids.clear()
@@ -183,17 +193,108 @@ func get_ability(id: String) -> Dictionary:
 func tag_dictionary() -> Dictionary:
 	return Tags.dictionary(_catalog)
 
+## Existing v1 abilities expose stable numeric keys without a migration. Editors
+## can also call Parameters.describe on an unsaved definition.
+func parameters_for(id:String)->Dictionary:
+	if not _by_id.has(id):return {}
+	return Parameters.describe(_by_id[id])
+
+func _schema(id:String,requested:Dictionary)->Dictionary:
+	# Most sources set only one or two fields. Keep only their routes, not a
+	# full editor table for every ability in a large catalog.
+	var routes:Dictionary=_schemas.get(id,EMPTY)
+	for key in requested:
+		if routes.has(key):continue
+		var full:=Parameters.describe(_by_id[id])
+		var added:=routes.duplicate()
+		for name in requested:
+			if full.has(name):added[name]=full[name]
+		_schemas[id]=added
+		return added
+	return routes
+
+## One immutable snapshot per used definition. Never cache actor context, balances
+## or formula results. Comparing values also detects edits to reused dictionaries.
+func _inputs(id:String,overrides:Variant)->Dictionary:
+	if not _by_id.has(id):return {"error":"找不到能力 · "+id}
+	if not overrides is Dictionary:return {"error":"能力参数须为字典"}
+	var last:Dictionary=_recent.get(id,EMPTY)
+	if not last.is_empty() and last.raw==overrides:return last
+	var extended:=false
+	for key in overrides:
+		if not key is String:return {"error":"能力参数名须为字符串"}
+		if key.contains("."):
+			extended=true
+			break
+		elif not _defaults[id].has(key):return {"error":"未知能力参数 · "+key}
+		if not Validator.is_number(overrides[key]):return {"error":key+" · 须为有限数值"}
+	var p:Dictionary
+	if extended:
+		p=Parameters.compile_inputs(_by_id[id],overrides,_schema(id,overrides))
+		if p.has("error"):return p
+	else:
+		p={"values":overrides.duplicate(),"locals":EMPTY,"scoped":EMPTY,"times":EMPTY,
+			"effects":EMPTY,"costs":EMPTY,"cues":EMPTY,"chains":EMPTY}
+	p.raw=overrides.duplicate() if extended else p.values
+	_recent[id]=p
+	_bound.erase(id)
+	return p
+
+## Repeated casts from the same item reuse one scheduling template. Cache only
+## data owned by the definition and the binding, never actor-specific inputs.
+func _definition(id:String,p:Dictionary,live:Dictionary)->Dictionary:
+	if p.locals.is_empty():return Parameters.materialize(_by_id[id],p)
+	for local in p.locals.values():
+		for key in local:
+			if live.has(key):return Parameters.materialize(_by_id[id],p,live)
+	var entry:Dictionary=_bound.get(id,EMPTY)
+	if entry.is_empty() or not is_same(entry.inputs,p):
+		entry={"inputs":p,"definition":Parameters.materialize(_by_id[id],p)}
+		_bound[id]=entry
+	return entry.definition.duplicate(true)
+
+func resolve_definition(id:String,overrides:Dictionary={})->Dictionary:
+	if overrides.is_empty():return get_ability(id)
+	var p:=_inputs(id,overrides)
+	return {} if p.has("error") else _definition(id,p,EMPTY)
+
+## Read just one phase with its effective formula inputs, with no actor mutation.
+func phase_spec(id:String,phase:String,context:Dictionary={})->Dictionary:
+	var p:=_inputs(id,context.get("overrides",EMPTY))
+	if p.has("error"):return Rules._failure(p.error)
+	if not context.get("attributes",EMPTY) is Dictionary:return Rules._failure("无效的资源集合 · attributes")
+	var a:Dictionary=_by_id[id]
+	for i in a.phases.size():
+		if a.phases[i].id!=phase:continue
+		var row:Dictionary=a.phases[i].duplicate()
+		row.duration=p.times.get(i,row.duration)
+		var values:=Rules.variables(a,context,p.scoped.get(phase,p.values))
+		for key in values:
+			if not Validator.is_number(values[key]):return Rules._failure("属性无效 · "+key)
+		var enabled:=true
+		if row.condition.strip_edges()!="":
+			var result:=evaluate(id,row.condition,values)
+			if not result.ok:return Rules._failure(result.error,"phases",i)
+			enabled=result.value!=0
+		return {"ok":true,"error":"","enabled":enabled,"phase":row,"attributes":values}
+	return Rules._failure("未知阶段 · "+phase)
+
 ## For a loadout or other external source, bind only stable IDs and numeric inputs.
 ## The returned handle can be serialized as JSON and resolved against an updated catalog.
 func make_reference(id: String, source_type: String, source_id: String, overrides := {}) -> Dictionary:
 	if not _by_id.has(id) or not Tags.valid(source_type) or source_id.is_empty(): return {}
-	for key in overrides:
-		if not _defaults[id].has(key) or not Validator.is_number(overrides[key]): return {}
+	if not overrides.is_empty() and _inputs(id,overrides).has("error"):return {}
 	return {"ability_id":id,"source_type":source_type,"source_id":source_id,"overrides":overrides.duplicate()}
 
 ## context supports tags, source_tags, target_tags, active_tags, blocked_tags, attributes,
 ## stacks and cooldowns (remaining seconds). The caller commits result.state on success.
 func plan_activation(id: String, context := {}, phase := "") -> Dictionary:
+	if context.has("overrides"):
+		var p:=_inputs(id,context.overrides)
+		if p.has("error"):return Rules._failure(p.error)
+		var values:Dictionary=p.scoped.get(phase,p.values)
+		if _tuned_native:return _runtime.plan_tuned(id,context,phase,values,p.costs)
+		return Rules.plan(_by_id[id],context,phase,values,p.costs)
 	if _runtime != null: return _runtime.plan_activation(id,context,phase)
 	if not _by_id.has(id): return Rules._failure("找不到能力 · " + id)
 	return Rules.plan(_by_id[id],context,phase)
@@ -204,22 +305,42 @@ func resolve_reference(reference: Dictionary, context := {}) -> Dictionary:
 	if not reference.get("overrides",{}) is Dictionary or not context.get("attributes",{}) is Dictionary:
 		return Rules._failure("无效的属性覆盖")
 	if not Rules._valid_tags(context.get("source_tags",[])): return Rules._failure("无效的来源标签")
-	var ref := make_reference(reference.ability_id,reference.source_type,reference.source_id,reference.get("overrides",{}))
-	if ref.is_empty(): return Rules._failure("能力引用失效，检查 ID 和属性")
+	var id:String=reference.ability_id
+	if not _by_id.has(id) or not Tags.valid(reference.source_type) or reference.source_id.is_empty():
+		return Rules._failure("能力引用失效，检查 ID 和属性")
+	if not context.get("overrides",EMPTY) is Dictionary:return Rules._failure("能力参数须为字典")
 	var inputs := context.duplicate(true)
-	inputs.attributes = ref.overrides.merged(context.get("attributes",{}),true)
-	inputs.source_id = ref.source_id
-	inputs.source_type = ref.source_type
+	var overrides:Dictionary=reference.get("overrides",EMPTY)
+	if inputs.has("overrides"):
+		if not overrides.is_empty() and _inputs(id,overrides).has("error"):return Rules._failure("能力引用失效，检查 ID 和属性")
+		overrides=overrides.merged(inputs.overrides,true)
+	if not overrides.is_empty():inputs.overrides=overrides.duplicate(true)
+	if not inputs.has("attributes"):inputs.attributes={}
+	inputs.source_id = reference.source_id
+	inputs.source_type = reference.source_type
 	inputs.source_tags = Tags.container(context.get("source_tags",[]))
-	inputs.source_tags[ref.source_type] = true
-	var plan := plan_activation(ref.ability_id,inputs)
+	inputs.source_tags[reference.source_type] = true
+	var plan := plan_activation(id,inputs)
 	if plan.ok:
-		plan.definition = get_ability(ref.ability_id)
+		plan.definition = get_ability(id) if overrides.is_empty() else _definition(id,_inputs(id,overrides),inputs.attributes)
 		plan.context = inputs
 	return plan
 
 ## trigger is an entry from Rules.TRIGGERS. ref is a phase/effect ID or an emitted event.
 func cue_packets(id: String, trigger: String, ref := "", context := {}) -> Dictionary:
+	if context.has("overrides"):
+		var p:=_inputs(id,context.overrides)
+		if p.has("error"):return Rules._failure(p.error)
+		var phase:=""
+		if not p.scoped.is_empty():
+			if trigger=="event" and context.has("phase_id"):
+				if not context.phase_id is String:return Rules._failure("无效的事件阶段")
+				phase=context.phase_id
+			else:phase=Parameters.cue_phase(_by_id[id],trigger,ref)
+		var values:Dictionary=p.scoped.get(phase,p.values)
+		if _tuned_native:return _runtime.cues_tuned(id,trigger,ref,context,values,p.cues)
+		var rows:Variant=_cue_index[id].get(trigger+":"+ref,[]) if _cue_index.has(id) else null
+		return Rules.cues(_by_id[id],trigger,ref,context,rows,values,p.cues)
 	if _runtime != null: return _runtime.cue_packets(id,trigger,ref,context)
 	if not _by_id.has(id): return Rules._failure("找不到能力 · " + id)
 	var indices: Array = _cue_index[id].get(trigger + ":" + ref,[])
@@ -228,12 +349,20 @@ func cue_packets(id: String, trigger: String, ref := "", context := {}) -> Dicti
 ## Evaluate a single effect without writing actor state. The host applies the returned
 ## spec using its own damage, timing, stacking and target policies.
 func effect_spec(id: String, index: int, context := {}) -> Dictionary:
-	if _runtime != null: return _runtime.effect_spec(id,index,context)
+	if _runtime != null and not context.has("overrides"):return _runtime.effect_spec(id,index,context)
 	if not _by_id.has(id): return Rules._failure("找不到能力 · " + id)
 	var a: Dictionary = _by_id[id]
 	if index < 0 or index >= a.effects.size(): return Rules._failure("未知效果","effects",index)
 	if not context.get("attributes",{}) is Dictionary: return Rules._failure("无效的资源集合 · attributes")
-	var vars := Rules.variables(a,context)
+	var values:Dictionary=EMPTY
+	var fields:Dictionary=EMPTY
+	if context.has("overrides"):
+		var p:=_inputs(id,context.overrides)
+		if p.has("error"):return Rules._failure(p.error)
+		values=p.scoped.get(a.effects[index].phase,p.values)
+		fields=p.effects.get(index,EMPTY)
+		if _tuned_native:return _runtime.effect_tuned(id,index,context,values,fields)
+	var vars := Rules.variables(a,context,values)
 	for key in vars:
 		if not Validator.is_number(vars[key]): return Rules._failure("属性无效 · " + key)
 	var fx: Dictionary = a.effects[index]
@@ -243,11 +372,16 @@ func effect_spec(id: String, index: int, context := {}) -> Dictionary:
 		if not gate.ok: return Rules._failure(gate.error,"effects",index)
 		active = gate.value != 0
 	var magnitude := 0.0
-	if active:
+	if active and fields.has("magnitude"):
+		magnitude=fields.magnitude
+	elif active:
 		var result := Formula.evaluate(fx.formula if not fx.formula.strip_edges().is_empty() else "1",vars)
 		if not result.ok: return Rules._failure(result.error,"effects",index)
 		magnitude = result.value
-	return {"ok":true,"error":"","enabled":active,"magnitude":magnitude,"effect":fx.duplicate(true)}
+	var spec:=fx.duplicate(true)
+	for field in fields:
+		if field!="magnitude":spec[field]=fields[field]
+	return {"ok":true,"error":"","enabled":active,"magnitude":magnitude,"effect":spec}
 
 ## 默认按自身标签及其子标签查找。mode 也可为 require、block 或 grant。
 ## 例如 ids_with_tag("Element") 会匹配 Element.Fire，不会匹配 Elemental。
@@ -261,7 +395,16 @@ func listeners_for(event: String) -> Array:
 	return _listeners.get(event, {}).keys()
 
 ## 返回候选链。调用方负责在实际战斗上下文中判定条件、延迟和概率。
-func chains_for(id: String, event: String) -> Array:
+func chains_for(id: String, event: String, context:Dictionary={}) -> Array:
+	if context.has("overrides"):
+		var p:=_inputs(id,context.overrides)
+		if p.has("error"):return []
+		if not p.chains.is_empty():
+			var rows:=[]
+			var chains:Array=_by_id[id].chains
+			for i in chains.size():
+				if chains[i].event==event:rows.append(chains[i].merged(p.chains.get(i,EMPTY),true))
+			return rows
 	if _runtime != null: return _runtime.chains_for(id,event)
 	return _chains.get(id, {}).get(event, []).duplicate(true)
 
@@ -269,7 +412,18 @@ func snapshot() -> Dictionary:
 	return _catalog.duplicate(true)
 
 ## 只覆盖已声明的属性，避免调用端拼写错误时不知情地使用默认值。
-func evaluate(id: String, expression: String, overrides: Dictionary = {}) -> Dictionary:
+func evaluate(id: String, expression: String, overrides: Dictionary = {}, phase:="") -> Dictionary:
+	var scoped:=phase!=""
+	for key in overrides:
+		if key is String and key.contains("."):
+			scoped=true
+			break
+	if scoped:
+		var p:=_inputs(id,overrides)
+		if p.has("error"):return {"ok":false,"value":0.0,"error":p.error}
+		if phase!="" and not _by_id[id].phases.any(func(r):return r.id==phase):
+			return {"ok":false,"value":0.0,"error":"未知阶段 · "+phase}
+		overrides=p.scoped.get(phase,p.values)
 	if _runtime != null:
 		var computed: Dictionary = _runtime.evaluate(id,expression,overrides)
 		# Invalid dynamic input uses the editor's original localized syntax diagnostics.

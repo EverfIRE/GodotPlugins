@@ -134,7 +134,7 @@ func _formula_references() -> void:
 
 func _local_references() -> void:
 	var doc := _fixture()
-	_check(doc.emitted() == ["Event.Complete"] and doc.item.event == "Event.Complete",
+	_check(doc.emitted() == ["Event.Ability.Complete"] and doc.item.event == "Event.Ability.Complete",
 		"chain creates source event if needed")
 	doc.pick("events", 0)
 	doc.change("phase", "main")

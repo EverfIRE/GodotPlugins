@@ -12,6 +12,12 @@ void EFAbilityRuntime::_bind_methods() {
     ClassDB::bind_method(D_METHOD("cue_packets", "id", "trigger", "ref", "context"),
                          &EFAbilityRuntime::cue_packets);
     ClassDB::bind_method(D_METHOD("effect_spec", "id", "index", "context"), &EFAbilityRuntime::effect_spec);
+    ClassDB::bind_method(D_METHOD("plan_tuned", "id", "context", "phase", "values", "amounts"),
+                         &EFAbilityRuntime::plan_tuned);
+    ClassDB::bind_method(D_METHOD("effect_tuned", "id", "index", "context", "values", "fields"),
+                         &EFAbilityRuntime::effect_tuned);
+    ClassDB::bind_method(D_METHOD("cues_tuned", "id", "trigger", "ref", "context", "values", "cues"),
+                         &EFAbilityRuntime::cues_tuned);
     ClassDB::bind_method(D_METHOD("evaluate", "id", "expression", "overrides"), &EFAbilityRuntime::evaluate);
     ClassDB::bind_method(D_METHOD("listeners_for", "event"), &EFAbilityRuntime::listeners_for);
     ClassDB::bind_method(D_METHOD("chains_for", "id", "event"), &EFAbilityRuntime::chains_for);

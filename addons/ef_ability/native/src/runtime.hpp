@@ -76,7 +76,7 @@ struct Effect : Predicate {
     Dictionary spec;
 };
 struct AttributeSlot {
-    String name;
+    Variant name;
     Variant initial;
 };
 struct Ability {
@@ -106,12 +106,14 @@ class EFAbilityRuntime : public godot::RefCounted {
     GDCLASS(EFAbilityRuntime, godot::RefCounted)
     std::unique_ptr<Catalog> catalog;
     const Ability *lookup(const String &id) const;
-    const std::array<String, 3> pools = {"attributes", "stacks", "cooldowns"};
-    const std::array<String, 5> tag_fields = {"tags", "source_tags", "target_tags", "active_tags",
+    const std::array<Variant, 3> pools = {"attributes", "stacks", "cooldowns"};
+    const std::array<Variant, 5> tag_fields = {"tags", "source_tags", "target_tags", "active_tags",
                                               "blocked_tags"};
     // Hold the keys as Variants. Literal-to-Variant conversions allocate a new Godot
     // string on every dictionary access, even when the key is already present.
     const std::array<Variant, 4> identifiers = {"instance", "source_id", "source_type", "target_id"};
+    const std::array<Variant, 4> effect_fields = {"delay", "duration", "interval", "stacks"};
+    const Variant key_enabled = "enabled", key_effect = "effect";
     const std::array<String, 7> triggers = {"activate", "phase_start", "phase_end", "effect",
                                             "event",    "finish",      "cancel"};
     const Variant blank = "", key_payload = "payload", key_magnitude = "magnitude", key_packets = "packets";
@@ -132,6 +134,14 @@ class EFAbilityRuntime : public godot::RefCounted {
     Dictionary cue_packets(const String &id, const String &trigger, const String &ref,
                            const Dictionary &context) const;
     Dictionary effect_spec(const String &id, int index, const Dictionary &context) const;
+    // Validated sparse inputs use the existing compiled programs. Never rebuild
+    // the catalog or install per-cast values in the shared definition.
+    Dictionary plan_tuned(const String &id, const Dictionary &context, const String &phase,
+                          const Dictionary &values, const Dictionary &amounts) const;
+    Dictionary effect_tuned(const String &id, int index, const Dictionary &context,
+                            const Dictionary &values, const Dictionary &fields) const;
+    Dictionary cues_tuned(const String &id, const String &trigger, const String &ref, const Dictionary &context,
+                          const Dictionary &values, const Dictionary &cues) const;
     Dictionary evaluate(const String &id, const String &expr, const Dictionary &overrides) const;
     Array ids_with_tag(const String &path, const String &mode, bool include_children) const;
     Array listeners_for(const String &event) const;

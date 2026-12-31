@@ -14,7 +14,9 @@ const FAMILIES := {
 	"Event":"游戏事件", "GameplayCue":"表现通知", "Cooldown":"共享冷却", "Cost":"消耗类型",
 	"Resource":"可用资源", "Attribute":"属性", "Damage":"伤害", "Element":"元素",
 	"Target":"选择目标", "Input":"输入", "Data":"运行时参数", "Action":"动作阶段",
-	"Source":"来源类型", "Immunity":"免疫"
+	"Source":"来源类型", "Immunity":"免疫",
+	"Item":"物品分类", "Character":"角色分类", "World":"世界状态",
+	"Story":"剧情", "Environment":"环境条件"
 }
 const STANDARD := {
 	"Ability.Active":"主动", "Ability.Passive":"被动", "Ability.Channel":"持续引导",

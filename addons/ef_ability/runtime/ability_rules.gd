@@ -24,11 +24,11 @@ static func _valid_tags(values: Variant) -> bool:
 		if not Tags.valid(tag): return false
 	return true
 
-static func variables(ability: Dictionary, context: Dictionary) -> Dictionary:
+static func variables(ability: Dictionary, context: Dictionary, defaults:Dictionary={}) -> Dictionary:
 	var result := {}
 	var attrs: Dictionary = context.get("attributes", {})
 	for attr in ability.attributes:
-		result[attr.key] = attrs.get(attr.key, attr.value)
+		result[attr.key] = attrs.get(attr.key, defaults.get(attr.key,attr.value))
 	return result
 
 static func requirements(ability: Dictionary, context: Dictionary) -> Dictionary:
@@ -82,7 +82,7 @@ static func requirements(ability: Dictionary, context: Dictionary) -> Dictionary
 
 ## An empty phase commits activation costs. Phase commits run only on entry to that phase.
 ## Each batch is atomic. A failed check returns zero changes, including when a later row fails.
-static func plan(ability: Dictionary, context: Dictionary, phase := "") -> Dictionary:
+static func plan(ability: Dictionary, context: Dictionary, phase := "", values:Dictionary={}, amounts:Dictionary={}) -> Dictionary:
 	if not phase.is_empty() and not ability.phases.any(func(row): return row.id == phase):
 		return _failure("未知阶段 · " + phase)
 	for field in POOLS.values():
@@ -94,7 +94,7 @@ static func plan(ability: Dictionary, context: Dictionary, phase := "") -> Dicti
 	if phase.is_empty():
 		result = requirements(ability,context)
 		if not result.ok: return result
-	var vars := variables(ability, context)
+	var vars := variables(ability, context, values)
 	for key in vars:
 		if not _number(vars[key]): return _failure("属性无效 · " + key)
 	var next := {}
@@ -108,7 +108,7 @@ static func plan(ability: Dictionary, context: Dictionary, phase := "") -> Dicti
 			var condition := Formula.evaluate(cost.condition,vars)
 			if not condition.ok: return _failure(condition.error,"costs",i)
 			if condition.value == 0: continue
-		var amount := Formula.evaluate(cost.formula,vars)
+		var amount := {"ok":true,"value":amounts[i]} if amounts.has(i) else Formula.evaluate(cost.formula,vars)
 		if not amount.ok: return _failure(amount.error,"costs",i)
 		var value: float = amount.value
 		if value < 0 or (cost.kind == "stack" and floor(value) != value):
@@ -131,7 +131,8 @@ static func plan(ability: Dictionary, context: Dictionary, phase := "") -> Dicti
 	return result
 
 ## Cue packets carry data only. The receiver chooses a renderer by channel and binding.
-static func cues(ability: Dictionary, trigger: String, ref: String, context: Dictionary, indices: Variant = null) -> Dictionary:
+static func cues(ability: Dictionary, trigger: String, ref: String, context: Dictionary, indices: Variant = null,
+		values:Dictionary={}, patches:Dictionary={}) -> Dictionary:
 	if not TRIGGERS.has(trigger): return _failure("未知表现时机 · " + trigger)
 	if not context.get("attributes",{}) is Dictionary or not context.get("payload",{}) is Dictionary:
 		return _failure("属性和表现参数须为字典")
@@ -139,7 +140,7 @@ static func cues(ability: Dictionary, trigger: String, ref: String, context: Dic
 	var rows: Array = ability.get("cues",[])
 	if indices == null: indices = range(rows.size())
 	if indices.is_empty(): return {"ok":true,"error":"","packets":packets}
-	var vars := variables(ability,context)
+	var vars := variables(ability,context,values)
 	for key in vars:
 		if not _number(vars[key]): return _failure("属性无效 · " + key)
 	for i in indices:
@@ -149,7 +150,9 @@ static func cues(ability: Dictionary, trigger: String, ref: String, context: Dic
 			var condition := Formula.evaluate(cue.condition,vars)
 			if not condition.ok: return _failure(condition.error,"cues",i)
 			if condition.value == 0: continue
-		var result := Formula.evaluate(cue.formula,vars)
+		var patch:Dictionary=patches.get(i,{})
+		if not patch.is_empty():cue=cue.merged(patch,true)
+		var result := {"ok":true,"value":patch.magnitude} if patch.has("magnitude") else Formula.evaluate(cue.formula,vars)
 		if not result.ok: return _failure(result.error,"cues",i)
 		var events := ["Executed"] if cue.duration == 0 else ["OnActive","WhileActive","Removed"]
 		for event in events:

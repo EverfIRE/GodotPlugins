@@ -8,12 +8,14 @@ const Formula=preload("res://addons/ef_ability/runtime/formula.gd")
 const Library=preload("library_list.gd")
 const Inspector=preload("inspector.gd")
 const Workspace=preload("workspace.gd")
+const ParameterBrowser=preload("parameter_browser.gd")
 const Layers=preload("layers.gd")
 const TagBrowser=preload("tag_browser.gd")
 const PREFS="user://ability_studio.cfg"
 var doc:=D.new()
 var inspector:=Inspector.new(self)
 var workspace:=Workspace.new(self)
+var parameters:=ParameterBrowser.new(self)
 var ui:=Layers.new(self)
 var catalog_path:String=API.DEFAULT_PATH
 ## Optional reference checks supplied by a host editor.
@@ -41,6 +43,7 @@ var state:Label
 var status:Button
 var save_button:Button
 var play_button:Button
+var parameter_button:Button
 var brand:Label
 var undo_button:Button
 var redo_button:Button
@@ -183,6 +186,8 @@ func _toolbar(parent:Control):
 	check_button=S.btn(bar,"","help",help,"快捷键与接口")
 	panel_button=S.btn(bar,"","inspect",toggle_inspector,"显示或隐藏检查器   Ctrl + I")
 	S.gap(bar,3,1)
+	parameter_button=S.btn(bar,"外部参数","link",external_parameters,"查找调用键、覆盖参数并试算   Ctrl + E","tint",S.ACCENT,35)
+	parameter_button.name="ExternalParameters"
 	save_button=S.btn(bar,"保存","save",save,"校验并保存能力库   Ctrl + S","outline",S.SUB,35)
 	save_button.name="Save"
 	play_button=S.btn(bar,"试算","play",simulate,"打开试算沙盒   Ctrl + Enter","primary",S.ACCENT,35)
@@ -259,6 +264,7 @@ func _layout():
 	check_button.visible=size.x>=670
 	brand.visible=size.x>=570
 	state.visible=size.x>=815
+	parameter_button.text="外部参数" if size.x>=620 else ("参数" if size.x>=495 else "")
 	save_button.text="保存" if size.x>=602 else ""
 	play_button.text="试算" if size.x>=602 else ""
 	panel_button.icon=S.ic("inspect",S.ACCENT if right.visible else S.SUB)
@@ -455,6 +461,7 @@ func _status():
 	undo_button.disabled=doc.history.is_empty()
 	redo_button.disabled=doc.future.is_empty()
 	play_button.disabled=doc.current<0
+	parameter_button.disabled=doc.current<0
 	state.text="有未保存的修改" if doc.dirty else ("读取失败" if doc.read_error!="" else "已保存")
 	if not inspector.incomplete.is_empty():state.text="数字未填完"
 	state.add_theme_color_override("font_color",S.GOLD if doc.dirty else S.FAINT)
@@ -598,12 +605,13 @@ func _create(duplicate:bool):
 	S.note(ui.body,"ID 是外部引用的稳定标识。复制后可独立编辑，连锁仍指向原目标。",S.FAINT,12)
 	ui.focus(fields.title)
 
-func open_dictionary():
+func open_dictionary(show_missing:=false):
 	if not _booted:return
 	ui.show("标签字典","tag",858,610)
 	var browser:=TagBrowser.new()
 	ui.body.add_child(browser)
 	browser.setup(self)
+	if show_missing:browser.show_unregistered()
 
 func tag_options(prefix:="")->Dictionary:
 	var tags:=D.Tags.dictionary(doc.catalog)
@@ -646,7 +654,10 @@ func rename_key(field:String):
 		if not options.is_empty() and doc.item.get("type")!="custom":
 			var b:=S.btn(ui.body,"从标签字典选择","search",Callable(),"","ink")
 			b.pressed.connect(func():choices(b,options,func(key):controls.input.text=key,old,true))
-	S.note(ui.body,"将更新此库中指向它的连锁。外部系统中的 ID 需另行迁移。" if is_base else "同步本能力内的相关引用。其他能力独立定义的同名标识不变。")
+	if doc.section=="events" or (doc.section=="effects" and doc.item.type=="event" and field=="key"):
+		S.note(ui.body,"新事件请用 Event.系统.动作，例如 Event.Combat.Hit。只更改当前能力内的引用。")
+	else:
+		S.note(ui.body,"将更新此库中指向它的连锁。外部系统中的 ID 需另行迁移。" if is_base else "同步本能力内的相关引用。其他能力独立定义的同名标识不变。")
 	ui.focus(controls.input)
 
 func delete_ability():
@@ -739,7 +750,7 @@ func add_chain(event:=""):
 	var events:={}
 	for e in doc.emitted():events[e]=e
 	if events.size()>0:_dialog_choice("发出事件",state0,"event",events)
-	else:S.note(ui.body,"将自动在能力结束时发出 Event.Complete。",S.GOLD)
+	else:S.note(ui.body,"将自动在能力结束时发出 Event.Ability.Complete。",S.GOLD)
 	_dialog_choice("触发目标",state0,"target",opts)
 	S.note(ui.body,"创建后可在详情中设置概率、延迟和成立条件。",S.FAINT,12)
 
@@ -828,17 +839,33 @@ func _inputs_ready()->bool:
 	notify_user("请先填完标红的数字",S.RED)
 	return false
 
+func external_parameters():
+	if doc.current<0 or not _inputs_ready():return
+	if doc.stamp!=_last_stamp:
+		timer.stop()
+		_update_edit()
+	for issue in doc.issues:
+		if issue.ability==doc.ability.id and issue.severity=="error":
+			show_issues()
+			return
+	workspace.playing=false
+	parameters.open()
+
 func simulate():
 	if doc.current<0 or not _inputs_ready():return
 	if API.has_errors(doc.check()):
 		show_issues()
 		return
+	show_simulation(doc.catalog)
+
+func show_simulation(catalog:Dictionary,title:="能力试算"):
 	workspace.playing=false
-	ui.show("能力试算  ·  "+doc.ability.name,"play",940,650)
+	ui.show(title+"  ·  "+doc.ability.name,"play",940,650)
 	var sim=load("res://addons/ef_ability/editor/simulator.gd").new()
+	sim.name="AbilitySimulation"
 	ui.body.add_child(sim)
 	sim.size_flags_vertical=Control.SIZE_EXPAND_FILL
-	sim.configure(doc.catalog,doc.ability.id)
+	sim.configure(catalog,doc.ability.id)
 	sim.locate.connect(locate)
 
 func locate(id:String,s:String,i:int):
@@ -852,6 +879,7 @@ func show_issues():
 	if doc.read_error!="":load_failure();return
 	doc.check()
 	_status()
+	if not API.has_errors(doc.issues) and _registration_prompt():return
 	ui.show("能力库校验","ok",620,400)
 	if doc.issues.is_empty():
 		S.gap(ui.body)
@@ -873,8 +901,8 @@ func show_issues():
 	if doc.issues.size()>120:S.note(ui.body,"先显示前 120 项。")
 
 func help():
-	ui.show("使用能力工坊","help",555,492)
-	for pair in [["新建能力","Ctrl + N"],["快速搜索","Ctrl + K"],["保存能力库","Ctrl + S"],["撤销 / 重做","Ctrl + Z  /  Ctrl + Shift + Z"],["生成当前条目的副本","Ctrl + D"],["切换六个编辑页","Alt + 1 … 6"],["调整当前条目顺序","Alt + ↑ / ↓"],["收起能力库 / 详情","Ctrl + B / Ctrl + I"],["能力试算","Ctrl + Enter"],["播放或暂停时间轴","Space"]]:
+	ui.show("使用能力工坊","help",555,534)
+	for pair in [["新建能力","Ctrl + N"],["快速搜索","Ctrl + K"],["保存能力库","Ctrl + S"],["撤销 / 重做","Ctrl + Z  /  Ctrl + Shift + Z"],["生成当前条目的副本","Ctrl + D"],["切换六个编辑页","Alt + 1 … 6"],["调整当前条目顺序","Alt + ↑ / ↓"],["收起能力库 / 详情","Ctrl + B / Ctrl + I"],["查看外部参数和调用键","Ctrl + E"],["能力试算","Ctrl + Enter"],["播放或暂停时间轴","Space"]]:
 		var r:=S.row(ui.body)
 		S.label(r,pair[0],14,S.SUB)
 		S.gap(r)
@@ -883,7 +911,9 @@ func help():
 
 func show_api():
 	ui.show("外部接口  ·  v1","link",688,518)
+	if doc.current>=0:S.btn(ui.body,"查看当前能力的外部参数","link",external_parameters,"查找参数键与试算覆盖值","tint")
 	S.note(ui.body,"上层系统只保存能力 ID、来源和覆盖值。调用方在检查成功后提交状态，表现接收器自行管理渲染资源。")
+	S.note(ui.body,"parameters_for(id) 返回可覆盖的参数。将调用键和数值放入 overrides，作为 make_reference 的第 4 个参数。调用 effect_spec 或阶段计划时，沿用 plan.context 中的覆盖值。")
 	var code:='var api = preload("res://addons/ef_ability/runtime/ability_api.gd").new()\nvar file = api.load_catalog()\nif file.ok:\n    api.configure(file.data)\n    var id = "%s"\n    var ref = api.make_reference(id, "Source.Environment", "demo")\n    var plan = api.resolve_reference(ref, {"tags": []})\n    if plan.ok:\n        var ctx = plan.context.merged(plan.state, true)\n        var cues = api.cue_packets(id, "activate", "", ctx)\n        print(plan.changes, cues.packets)\n    else:\n        print(plan.error)'%doc.ability.get("id","ability.id")
 	var snippet:=S.note(S.panel(ui.body,S.BG,14,12,7,S.EDGE),code,S.ACCENT,14)
 	snippet.add_theme_font_override("font",S.font(false,true))
@@ -897,6 +927,20 @@ func show_api():
 	if doc.current>=0:S.btn(bar,"复制当前定义","copy",copy_text.bind(JSON.stringify(doc.ability,"  ",false)),"","outline")
 
 
+func _registration_prompt()->bool:
+	var report:=doc.tag_report()
+	if report.invalid.is_empty() and report.required.is_empty():return false
+	if not report.invalid.is_empty():
+		ui.show("请修改新事件的路径","warn",535,326)
+		S.note(ui.body,"原有事件仍可使用。新增事件请使用 Event.系统.动作，例如 Event.Combat.Hit。",S.GOLD)
+		for key in report.invalid.keys().slice(0,32):
+			S.btn(ui.body,key,"search",func():ui.close();find_references(key),"查看引用","outline")
+	else:
+		ui.show("保存前请登记新增路径","tag",545,332,"打开补登",open_dictionary.bind(true))
+		S.note(ui.body,"补登先更新草稿。核对显示名称后，再保存能力库。")
+		S.note(ui.body,"\n".join(report.required.keys()),S.SKY)
+	return true
+
 func save(force:=false,accept_broken_links:=false,accept_tag_conflict:=false):
 	if not _inputs_ready():return
 	if doc.read_error!="":load_failure();return
@@ -904,6 +948,7 @@ func save(force:=false,accept_broken_links:=false,accept_tag_conflict:=false):
 		if FileAccess.get_sha256(doc.path)!=doc.disk_hash:reload_data()
 		else:notify_user("当前已是最新版本")
 		return
+	if _registration_prompt():return
 	var dictionary=get_tree().get_first_node_in_group("ef_tags")
 	if dictionary and dictionary.screen.doc.dirty and not accept_tag_conflict:
 		ui.confirm("标签字典有未保存的修改","保存能力库会使字典草稿基于旧版本。请先核对修改，或保留草稿并继续。","继续保存",save.bind(force,accept_broken_links,true),true)
@@ -1144,6 +1189,7 @@ func _input(event):
 	if command:
 		match event.keycode:
 			KEY_S:save()
+			KEY_E:external_parameters()
 			KEY_N:new_ability()
 			KEY_K,KEY_F:
 				if not left.visible:toggle_library()
