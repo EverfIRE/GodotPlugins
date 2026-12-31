@@ -27,6 +27,7 @@ protected:
         ClassDB::bind_method(D_METHOD("has", "key", "exact_only"), &EFTagIndex::has);
         ClassDB::bind_method(D_METHOD("query", "group"), &EFTagIndex::query);
         ClassDB::bind_method(D_METHOD("references", "ability"), &EFTagIndex::references);
+        ClassDB::bind_method(D_METHOD("registry", "catalog"), &EFTagIndex::registry);
         ClassDB::bind_method(D_METHOD("index_catalog", "catalog", "standard"), &EFTagIndex::index_catalog);
         ClassDB::bind_method(D_METHOD("search", "query"), &EFTagIndex::search);
     }
@@ -97,31 +98,66 @@ public:
 
     bool query(const Dictionary &group) const { return test(group, 0) == 1; }
 
-    // Each location refers back to a specific field, including query arrays.
-    Array references(const Dictionary &ability) const {
-        Array refs;
-        for (String section : {"tags", "events", "effects", "chains", "queries", "costs", "cues"}) {
-            const Array rows = ability.get(section, Array());
-            for (int i = 0; i < rows.size(); ++i) {
+private:
+    // Keep Godot values on the index instance, not in process-wide statics.
+    // Registration only needs counts. Allocate locations for callers that
+    // actually use them and keep the section order identical for all three.
+    enum Section { TAGS, EVENTS, EFFECTS, CHAINS, QUERIES, COSTS, CUES, SECTION_COUNT };
+    const Variant sections[SECTION_COUNT] = {"tags", "events", "effects", "chains", "queries", "costs", "cues"};
+    const Variant key_field = "key", keys_field = "keys", event_field = "event", ref_field = "ref";
+    const Variant type_field = "type", kind_field = "kind", trigger_field = "trigger";
+    const Variant empty_rows = Array(), empty_key = "";
+    const String tag_type = "tag", event_type = "event", attribute_kind = "attribute";
+
+    template <typename Visit>
+    void visit_references(const Dictionary &ability, Visit visit) const {
+        for (int s = 0; s < SECTION_COUNT; ++s) {
+            const Array rows = ability.get(sections[s], empty_rows);
+            for (int i = 0, n = rows.size(); i < n; ++i) {
                 const Dictionary row = rows[i];
-                if (section == "effects") {
-                    const String type = row.get("type", "");
-                    if (type != "tag" && type != "event") continue;
+                bool event = s == EVENTS || s == CHAINS;
+                if (s == EFFECTS) {
+                    const String type = row.get(type_field, empty_key);
+                    event = type == event_type;
+                    if (!event && type != tag_type) continue;
                 }
-                if (section == "costs" && String(row.get("kind", "")) == "attribute") continue;
-                if (section == "queries") {
-                    const Array keys = row.get("keys", Array());
-                    for (int j = 0; j < keys.size(); ++j)
-                        refs.append(Array::make(keys[j], section, i, "keys", j));
+                if (s == COSTS && String(row.get(kind_field, empty_key)) == attribute_kind) continue;
+                if (s == QUERIES) {
+                    const Array keys = row.get(keys_field, empty_rows);
+                    for (int j = 0, count = keys.size(); j < count; ++j)
+                        visit(keys[j], sections[s], i, keys_field, j, false);
                     continue;
                 }
-                const String field = section == "chains" ? "event" : "key";
-                refs.append(Array::make(row.get(field, ""), section, i, field, -1));
-                if (section == "cues" && String(row.get("trigger", "")) == "event")
-                    refs.append(Array::make(row.get("ref", ""), section, i, "ref", -1));
+                const Variant &field = s == CHAINS ? event_field : key_field;
+                visit(row.get(field, empty_key), sections[s], i, field, -1, event);
+                if (s == CUES && String(row.get(trigger_field, empty_key)) == event_type)
+                    visit(row.get(ref_field, empty_key), sections[s], i, ref_field, -1, true);
             }
         }
+    }
+
+public:
+    Array references(const Dictionary &ability) const {
+        Array refs;
+        visit_references(ability, [&](const Variant &path, const Variant &section, int i, const Variant &field, int j, bool) {
+            refs.append(Array::make(path, section, i, field, j));
+        });
         return refs;
+    }
+
+    Dictionary registry(const Dictionary &catalog) const {
+        Dictionary used, events;
+        const Array abilities = catalog.get("abilities", empty_rows);
+        for (int i = 0, n = abilities.size(); i < n; ++i) {
+            visit_references(abilities[i], [&](const Variant &path, const Variant &, int, const Variant &, int, bool event) {
+                used[path] = int64_t(used.get(path, 0)) + 1;
+                if (event) events[path] = true;
+            });
+        }
+        Dictionary result;
+        result["used"] = used;
+        result["events"] = events;
+        return result;
     }
 
     Dictionary index_catalog(const Dictionary &catalog, const Dictionary &standard) {
@@ -130,15 +166,12 @@ public:
         const Array abilities = catalog.get("abilities", Array());
         for (int i = 0; i < abilities.size(); ++i) {
             const Dictionary a = abilities[i];
-            const Array locations = references(a);
-            for (int k = 0; k < locations.size(); ++k) {
-                const Array loc = locations[k];
-                const String path = loc[0];
+            visit_references(a, [&](const Variant &path, const Variant &section, int row, const Variant &, int, bool) {
                 if (!names.has(path)) names[path] = "";
                 if (!refs.has(path)) refs[path] = Array();
                 Array list = refs[path];
-                list.append(Array::make(a, loc[1], loc[2]));
-            }
+                list.append(Array::make(a, section, row));
+            });
         }
         const Array paths = names.keys();
         for (int i = 0; i < paths.size(); ++i) {

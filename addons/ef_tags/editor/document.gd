@@ -5,6 +5,9 @@ extends RefCounted
 const API=preload("res://addons/ef_tags/runtime/ability_api.gd")
 const Formula=preload("res://addons/ef_tags/runtime/formula.gd")
 const Tags=API.Tags
+const TagEdit=preload("tag_edit.gd")
+const Registry=preload("tag_registry.gd")
+const Migration=preload("tag_migration.gd")
 const Rules=API.Rules
 const SECTIONS=["phases","effects","attributes","tags","events","chains","queries","costs","cues"]
 const TYPES={"damage":"伤害","heal":"治疗","add":"加值","multiply":"乘值","set":"赋值","tag":"添加标签","event":"发送事件","custom":"自定义"}
@@ -22,6 +25,14 @@ var section:="base"
 var index:=-1
 var tab:=0
 var issues:Array=[]
+## Optional project adapter. Standalone editing never loads host catalogs.
+var tag_guard:Callable
+var tag_project:Callable
+var tag_refresh:Callable
+var _saved_catalog:Dictionary={}
+var _published_index:Dictionary={}
+var _reference_cache:Dictionary={}
+var _reference_stamp:=-1
 var _validation_cache:Dictionary={}
 var history:Array=[]
 var future:Array=[]
@@ -77,6 +88,7 @@ func open_catalog(filename:=API.DEFAULT_PATH)->bool:
 	disk_hash=FileAccess.get_sha256(path)
 	catalog=result.data
 	_expand_legacy()
+	_mark_published()
 	issues=result.issues
 	current=-1
 	history.clear()
@@ -99,8 +111,21 @@ func save(force:=false)->String:
 	if API.has_errors(issues):return "存在未修复的错误，已保留草稿"
 	if not force and (not read_error.is_empty() or FileAccess.get_sha256(path)!=disk_hash):
 		return "conflict"
+	var tag_error:=registration_error()
+	if not tag_error.is_empty():return tag_error
+	if tag_guard.is_valid() and not _saved_catalog.is_empty():
+		var before:=_saved_catalog
+		if force and FileAccess.get_sha256(path)!=disk_hash:
+			var latest:=API.load_catalog(path)
+			if not latest.ok:return "无法核对磁盘上的标签引用，草稿已保留"
+			before=latest.data
+		var removed:=TagEdit.removed_paths(before,catalog)
+		if not removed.is_empty():
+			var blocked:Array=tag_guard.call(before,catalog,removed)
+			if not blocked.is_empty():return "外部标签引用将失效 · "+"\n".join(blocked)
 	var result:=API.save_catalog(catalog,path)
 	if not result.ok:return result.error
+	_mark_published()
 	read_error=""
 	disk_hash=FileAccess.get_sha256(path)
 	saved_stamp=stamp
@@ -176,39 +201,109 @@ func _expand_legacy():
 		for section_name in API.EXTENSIONS:
 			if not definition.has(section_name):definition[section_name]=[]
 
-func edit_tag(old:String,key:String,title:String)->String:
-	var definitions:Dictionary=catalog.get("tag_dictionary",{}).duplicate()
-	if not Tags.valid(key) or title.strip_edges().is_empty():return "请填写有效路径与中文名称"
-	if key!=old and Tags.dictionary(catalog).has(key):return "目录中已存在该路径"
-	if old!="" and old!=key and (Tags.STANDARD.has(old) or Tags.FAMILIES.has(old)):
-		return "通用标签可修改显示名称，路径由标准库维护"
-	var updated:Dictionary=catalog.duplicate()
-	updated.abilities=catalog.abilities.duplicate()
-	if old!="" and old!=key:
-		definitions.erase(old)
-		for i in catalog.abilities.size():
-			var source:Dictionary=catalog.abilities[i]
-			for ref in Tags.references(source):
-				if ref[0]!=old:continue
-				if is_same(source,updated.abilities[i]):updated.abilities[i]=source.duplicate(true)
-				var row:Dictionary=updated.abilities[i][ref[1]][ref[2]]
-				if ref[4]<0:row[ref[3]]=key
-				else:row[ref[3]][ref[4]]=key
-	definitions[key]=title.strip_edges()
-	updated.tag_dictionary=definitions
-	if old!="" and old!=key:
-		for issue in API.validate(updated):
-			if issue.severity=="error":return issue.message
-	_begin("",false)
-	catalog=updated
+func _mark_published():
+	_saved_catalog=catalog
+	_published_index=Registry.index(catalog)
+	reset_tag_refs()
+
+func tag_report(data:Dictionary={})->Dictionary:
+	return Registry.report(catalog if data.is_empty() else data,_published_index,_saved_catalog.get("tag_dictionary",{}))
+
+func unregistered_tags()->Dictionary:
+	return tag_report().missing
+
+func registration_error(data:Dictionary={})->String:
+	var report:=tag_report(data)
+	if not report.invalid.is_empty():return report.invalid.values().front()
+	if not report.required.is_empty():return "请先登记新增标签或事件 · "+"、".join(report.required.keys())
 	return ""
 
-func remove_tag(key:String)->bool:
-	if not catalog.get("tag_dictionary",{}).has(key):return false
-	for a in catalog.abilities:
-		for ref in Tags.references(a):
-			if ref[0]==key:return false
+func register_tags(entries:Dictionary)->String:
+	if entries.is_empty():return ""
+	var defs:Dictionary=catalog.get("tag_dictionary",{}).duplicate()
+	var events:Dictionary=Registry.index(catalog).events
+	for key in entries:
+		if not Tags.valid(key) or not entries[key] is String or entries[key].strip_edges().is_empty():
+			return "请填写有效路径与显示名称"
+		if Registry.declared(key,defs):return "路径已经登记 · "+key
+		var message:=Registry.event_error(key,events.has(key),_published_index)
+		if not message.is_empty():return message
+		defs[key]=entries[key].strip_edges()
 	_begin("",false)
-	catalog.tag_dictionary=catalog.tag_dictionary.duplicate()
-	catalog.tag_dictionary.erase(key)
-	return true
+	catalog["tag_dictionary"]=defs
+	return ""
+
+func reset_tag_refs():
+	_reference_cache.clear()
+	_reference_stamp=stamp
+	if tag_refresh.is_valid():tag_refresh.call([])
+
+func external_tag_refs(key:String)->Array:
+	if key=="" or not tag_project.is_valid():return []
+	if stamp!=_reference_stamp:reset_tag_refs()
+	if not _reference_cache.has(key):
+		var info:Dictionary=tag_project.call(catalog,catalog,key,"")
+		var refs:Array=info.get("refs",[]).duplicate()
+		if info.get("error","")!="":refs.append({"label":info.error,"open":Callable()})
+		_reference_cache[key]=refs
+	return _reference_cache[key]
+
+func _tag_plan(old:String,key:String,title:String,remove:bool)->Dictionary:
+	var plan:=TagEdit.prepare(catalog,old,key,title,remove,TITLES)
+	plan.merge({"migration":false,"files":[],"diff":[],"token":""})
+	# Two unused paths can have the same empty impact list.
+	plan.operation=[old,key,title,remove]
+	plan.external_checked=false
+	if remove and not plan.references.is_empty() and tag_guard.is_valid():
+		# Show both kinds of dependency even when local usage already blocks removal.
+		plan.external=tag_guard.call(catalog,catalog,[old])
+		plan.external_checked=true
+	if plan.error!="":return plan
+	if not remove and old!=key:
+		var is_event:bool=old!="" and Registry.index(catalog).events.has(old)
+		plan.error=Registry.event_error(key,is_event,_published_index)
+		if plan.error!="":return plan
+	if old=="" or (not remove and old==key):return plan
+	if not remove:
+		# Reuse only untouched copy-on-write rows. Keep preview entries out
+		# of the document cache. Saving always revalidates the entire file.
+		var cache:=_validation_cache.duplicate()
+		for issue in API.Validator.new().check_catalog(plan.updated,API.VERSION,cache,true):
+			if issue.severity=="error":
+				plan.error=issue.message
+				return plan
+	if not remove and tag_project.is_valid():
+		Migration.review(self,plan,old,key)
+	elif tag_guard.is_valid():
+		plan.external=tag_guard.call(catalog,plan.updated,[old])
+		plan.external_checked=true
+		if not plan.external.is_empty():plan.error="外部引用将失效，请先处理依赖"
+	return plan
+
+func preview_tag(old:String,key:String,title:String,remove:=false)->Dictionary:
+	return Migration.public_plan(_tag_plan(old,key,title,remove))
+
+func commit_tag_migration(old:String,key:String,title:String,previous:Dictionary)->Dictionary:
+	return Migration.submit(self,_tag_plan(old,key,title,false),previous)
+
+## Recheck external readers once, immediately before applying this exact plan.
+func confirm_tag(old:String,key:String,title:String,remove:bool,previous:Dictionary)->Dictionary:
+	var plan:=_tag_plan(old,key,title,remove)
+	var impact:=Migration.public_plan(plan)
+	if impact.error!="" or impact.migration or previous!=impact:return impact
+	_apply_tag(plan)
+	return {}
+
+func _apply_tag(plan:Dictionary)->String:
+	if plan.error!="":return plan.error
+	if plan.migration:return "请在标签字典预览跨库迁移，逐项确认后提交"
+	if plan.updated.get("tag_dictionary",{})==catalog.get("tag_dictionary",{}):return ""
+	_begin("",false)
+	catalog=plan.updated
+	return ""
+
+func edit_tag(old:String,key:String,title:String)->String:
+	return _apply_tag(_tag_plan(old,key,title,false))
+
+func remove_tag(key:String)->bool:
+	return _apply_tag(_tag_plan(key,"","",true))==""
