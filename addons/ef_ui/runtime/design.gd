@@ -1,7 +1,10 @@
 @tool
 extends "geometry.gd"
 const PATH:="res://ui_layout.json"
-const VERSION:=3
+const VERSION:=4
+const STATES:=EventBus.STATES
+const NUMBERS:=EventBus.NUMBERS
+const PULSES:=EventBus.PULSES
 const HOME:="canvas"
 const PAGES:={"canvas":"界面设计"}
 const PAGE_ICONS:={"canvas":"grid"}
@@ -11,6 +14,15 @@ const SHORTCUT:=""
 const ACTIONS:={}
 const ICONS:={}
 const KINDS:={"label":"文本","image":"图标","panel":"底板","button":"动作按钮","progress":"进度条","slider":"滑块","check":"复选框","input":"输入框"}
+
+static func hotkeys(_screen:String)->Dictionary:
+	var options:={}
+	for id in Keys.DEFAULTS:
+		options[id]="%s  ·  %s"%[Keys.LABELS[id],Keys.key_name(Keys.DEFAULTS[id])]
+	return options
+
+static func can_press(_screen:String,_id:String,row:Dictionary)->bool:
+	return row.get("kind") in ["button","check"]
 
 static func kinds(_screen:String)->Dictionary:
 	return KINDS
@@ -49,13 +61,13 @@ static func validate(data:Dictionary)->String:
 		if not o.get("icon","") is String or not valid_art(o.get("icon","")):return "找不到图片 · "+id
 		if not o.get("action","") is String or o.get("action","").length()>80:return "无效动作 · "+id
 		if not _number(o.get("value",50),0,100):return "数值超出范围 · "+id
-	return ""
+	return EventBus.validate(data[HOME],HOME,hotkeys(HOME),can_press,STATES,NUMBERS,PULSES,true)
 
 static func read(path:=PATH)->Dictionary:
 	var result:={"data":defaults(),"error":""}
 	if not FileAccess.file_exists(path):return result
 	var json:=JSON.new()
-	if json.parse(FileAccess.get_file_as_string(path))!=OK or not json.data is Dictionary or (json.data.get("version")!=1 and json.data.get("version")!=2 and json.data.get("version")!=VERSION) or not json.data.get("pages") is Dictionary:
+	if json.parse(FileAccess.get_file_as_string(path))!=OK or not json.data is Dictionary or (json.data.get("version")!=1 and json.data.get("version")!=2 and json.data.get("version")!=3 and json.data.get("version")!=VERSION) or not json.data.get("pages") is Dictionary:
 		result.error="无法读取此布局或版本不受支持"
 		return result
 	result.error=validate(json.data.pages)

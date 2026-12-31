@@ -5,6 +5,10 @@ extends RefCounted
 const MAX_DEPTH:=16
 const Widgets:=preload("widgets.gd")
 const Reactions:=preload("reactions.gd")
+const EventBus:=preload("event_bus.gd")
+const Effects:=preload("effects.gd")
+const Surface:=preload("surface.gd")
+const Keys:=preload("input_map.gd")
 const Motion:=preload("motion.gd")
 const FLOWS:={"0":"自由布局","1":"横向排列","2":"纵向排列","3":"网格排列"}
 const LINKS:={"":"仅发送动作","toggle":"切换显隐","show":"显示","hide":"隐藏","play":"播放动效","enable":"启用","disable":"禁用"}
@@ -12,7 +16,7 @@ const FIELDS:={"text":"文本","value":"数值","visible":"是否可见","checke
 const SIZE:=Vector2(1280,720)
 const BASE:={"x":0.0,"y":0.0,"scale":1.0}
 const OPTIONAL := {"visible":true,"locked":false,"anchor":-1,"sx":1.0,"sy":1.0,"tint":"ffffff","opacity":1.0,"icon":"","icon_scale":1.0,"badge":true,"order":0,
-	"font_px":0,"justify":-1,"rounding":-1,"ink":"","fill":"","hover_fill":"","down_fill":"","edge":"","line":-1,"shadow":0,"outline":0,"fit":0,"alias":"","paint":{},"reactions":[],"motion":{},"binding":{},"link":{},"percent":true,"bar_base":"","bar_fill":""}
+	"font_px":0,"justify":-1,"rounding":-1,"ink":"","fill":"","hover_fill":"","down_fill":"","edge":"","line":-1,"shadow":0,"outline":0,"fit":0,"alias":"","paint":{},"events":[],"effects":{},"hotkey":"","surface":{},"reactions":[],"motion":{},"binding":{},"link":{},"percent":true,"bar_base":"","bar_fill":""}
 
 static var _solver
 static var _tried:=false
@@ -91,6 +95,7 @@ static func _number(value:Variant,low:float,high:float)->bool:
 static func place(control:Control,base:Rect2,data:Dictionary,screen:String,id:String,extent:Vector2,
 		frame:=Transform2D.IDENTITY,rest:Dictionary={},available:=true)->Rect2:
 	var options:Dictionary=data.get(screen,{}).get(id,BASE)
+	if control.has_meta(Effects.ACTIVE):Effects.prepare(control,options)
 	var animation:Motion
 	if control.has_meta(&"ef_track"):
 		animation=control.get_meta(&"ef_track")
@@ -112,7 +117,7 @@ static func place(control:Control,base:Rect2,data:Dictionary,screen:String,id:St
 	control.scale=rect.size/dim
 	var origin:=rect.position
 	control.position=frame.affine_inverse()*origin + control.pivot_offset*(control.scale-Vector2.ONE)
-	control.visible=available and options.get("visible",true)
+	EventBus.place(control,available and options.get("visible",true))
 	var tint:=Color(options.get("tint","ffffff"))
 	tint.a=options.get("opacity",1.)
 	control.modulate=tint
@@ -124,6 +129,7 @@ static func place(control:Control,base:Rect2,data:Dictionary,screen:String,id:St
 			control.set_meta(&"ef_track",animation)
 			control.set_meta(&"ef_track_id",id)
 		animation.bind(options.motion)
+	if control.has_meta(Effects.ACTIVE):Effects.resume(control)
 	return rect
 
 class Portable:
@@ -280,6 +286,7 @@ static func valid_image(key:String)->bool:
 
 static func valid_transform(o:Dictionary)->bool:
 	if not o.get("alias","") is String or o.get("alias","").length()>64:return false
+	if not Effects.valid(o.get("effects",{})) or not Surface.valid(o.get("surface",{})):return false
 	if not Widgets.valid_paint(o.get("paint",{})):return false
 	for key in ["visible","locked","badge","percent"]:
 		if not o.get(key,true) is bool:return false

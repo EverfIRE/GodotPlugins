@@ -4,6 +4,8 @@ extends RefCounted
 ## Gameplay requests are routed through the same host as the built-in HUD.
 signal requested(action:String)
 signal edited(id:String,value:Variant)
+var controls:={}
+var events:=Layout.EventBus.new()
 var motions:={}
 var reactions:=Layout.Reactions.new()
 var _state:={}
@@ -21,6 +23,18 @@ const K := preload("widgets.gd")
 const SIZES := {"label":Vector2(190,36),"panel":Vector2(230,86),"image":Vector2(64,64),"button":Vector2(120,38),"progress":Vector2(220,24),"slider":Vector2(210,28),"check":Vector2(150,38),"input":Vector2(220,42)}
 var nodes := {}
 var _page := ""
+
+func _init()->void:
+	events.requested.connect(requested.emit)
+
+func activate_hotkey(action:String)->bool:
+	return not designing and events.activate(action)
+
+func emit_event(key:String)->void:
+	if not designing:events.pulse(key)
+
+func play_effect(id:String,fx:String)->bool:
+	return controls.has(id) and Layout.Effects.play(controls[id],_model[id],fx)
 
 static func texture(key:String,source:=Callable())->Texture2D:
 	if key=="":return null
@@ -144,13 +158,14 @@ func _patch(node:Control,values:Dictionary)->void:
 			"checked":
 				if value is bool:node.set_pressed_no_signal(value)
 			"visible":
-				if value is bool:node.visible=value
+				if value is bool:Layout.EventBus.place(node,value)
 			"disabled":
 				if value is bool:node.disabled=value
 
 func set_data(changes:Dictionary)->void:
 	for key in changes:
 		_cache[key]=changes[key]
+		if not designing:events.update(key,changes[key])
 		for id in _listeners.get(key,[]):
 			if nodes.has(id):_patch(nodes[id],{_model[id].binding.prop:changes[key]})
 
@@ -221,8 +236,9 @@ func _place(key:String,base:Rect2,frame:Transform2D,parent:Control,data:Dictiona
 	if node.visible and Layout.shown(_model,key):areas[key]=box
 	else:areas.erase(key)
 
-func apply(parent:Control,data:Dictionary,screen:String,areas:Dictionary,rest:Dictionary,controls:Dictionary)->void:
+func apply(parent:Control,data:Dictionary,screen:String,areas:Dictionary,rest:Dictionary,roots:Dictionary,leaves:Dictionary={})->void:
 	var page:Dictionary=data.get(screen,{})
+	if designing or not is_same(_model,page):events.clear()
 	reactions.suspended=true
 	_listeners.clear()
 	# Release children before a removed frame, preserving surviving controls.
@@ -282,14 +298,19 @@ func apply(parent:Control,data:Dictionary,screen:String,areas:Dictionary,rest:Di
 			var center:=Vector2(row.home_x,row.home_y) if points.is_empty() else points[i]
 			_bases[key]=Rect2(center-dim*.5,dim)
 			_place(key,_bases[key],frame,parent,data,areas,rest)
-	for key in ordering:controls[key]=nodes[key]
-	stack(controls,page)
+	for key in ordering:roots[key]=nodes[key]
+	stack(roots,page)
+	controls=roots.duplicate()
+	controls.merge(leaves)
+	for id in controls:
+		if page.has(id):Layout.Surface.apply(controls[id],page[id].get("surface",{}))
 	# Start animation only after all child frames have been resolved.
 	for key in nodes:
 		if page[key].get("motion",{}).is_empty():continue
 		if not motions.has(key):motions[key]=Layout.Motion.new(nodes[key],designing)
 		motions[key].bind(page[key].motion)
 	reactions.suspended=false
+	if not designing:events.bind(page,controls,_cache)
 
 
 static func _dimensions(row:Dictionary)->Vector2:

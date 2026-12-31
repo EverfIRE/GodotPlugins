@@ -6,6 +6,8 @@ const TRIGGERS:={"enter":"显示时","hover":"悬停时","press":"按下时","ma
 const EASING:={"smooth":"平滑","out":"减速","in":"加速","linear":"匀速"}
 const PRESETS:={"fade":"淡入","rise":"上滑淡入","pop":"弹性出现","tap":"按压反馈","shake":"左右晃动","turn":"旋转出现"}
 const LIMITS:=[[0,100],[-4096,4096],[-4096,4096],[0,100],[1,500],[-1080,1080]]
+const OWNER:=&"_ef_default_motion"
+const ACTIVE:=&"_ef_active_effect"
 var node:Control
 var config:Dictionary
 var tween:Tween
@@ -14,6 +16,10 @@ var stretch:Vector2
 var opacity:float
 var preview:=false
 var progress:=-1.
+var rest_angle:=0.
+var transient:=false
+var effect_id:=""
+var override_track:={}
 
 static func preset(id:String)->Dictionary:
 	var frames:Array=[[0.,0.,0.,0.,100.,0.],[100.,0.,0.,100.,100.,0.]]
@@ -62,9 +68,14 @@ static func sample(track:Dictionary,percent:float)->Array:
 	for k in range(1,6):result.append(lerpf(a[k],b[k],t))
 	return result
 
-func _init(widget:Control,design:bool)->void:
+func _init(widget:Control,design:bool,temporary:=false)->void:
 	node=widget
 	preview=design
+	transient=temporary
+	if transient:
+		rebase()
+		return
+	node.set_meta(OWNER,self)
 	node.mouse_entered.connect(_trigger.bind("hover"))
 	node.visibility_changed.connect(_visible)
 	if node is BaseButton:node.button_down.connect(_trigger.bind("press"))
@@ -74,10 +85,10 @@ func _visible()->void:
 	else:stop()
 
 func _trigger(reason:String)->void:
-	if not preview and config.get("trigger")==reason:play()
+	if not preview and override_track.is_empty() and config.get("trigger")==reason:play()
 
 func prepare()->void:
-	node.rotation=0.
+	node.rotation=rest_angle
 	node.position=origin
 	node.scale=stretch
 	node.modulate.a=opacity
@@ -86,36 +97,62 @@ func bind(track:Dictionary)->void:
 	var first:=config.is_empty()
 	if not first and config!=track:stop(false)
 	config=track
+	rebase()
+	if first and node.is_visible_in_tree():_trigger("enter")
+
+func rebase()->void:
 	origin=node.position
 	stretch=node.scale
 	opacity=node.modulate.a
-	if first and node.is_visible_in_tree():_trigger("enter")
-	elif progress>=0.:seek(progress)
+	rest_angle=node.rotation
+	if progress>=0.:seek(progress)
 
 func seek(percent:float)->void:
 	progress=percent
-	var pose:=sample(config,percent)
-	var center:=node.size*.5
+	var pose:=sample(config if override_track.is_empty() else override_track,percent)
+	var center:=node.size*.5-node.pivot_offset
 	node.scale=stretch*(pose[4]*.01)
-	node.rotation_degrees=pose[5]
-	node.position=origin+center*stretch-(center*node.scale).rotated(node.rotation)+Vector2(pose[1],pose[2])
+	node.rotation=rest_angle+deg_to_rad(pose[5])
+	node.position=origin+(center*stretch).rotated(rest_angle)-(center*node.scale).rotated(node.rotation)+Vector2(pose[1],pose[2])
 	node.modulate.a=opacity*pose[3]*.01
 
 func play()->void:
 	stop()
 	if config.is_empty() or not node.is_inside_tree():return
+	_start(config.ms)
+
+## Only one track owns the transform at any time. An event has priority over
+## automatic triggers such as the same button's default down animation.
+func activate(id:String,track:Dictionary,autoplay:bool)->void:
+	stop()
+	effect_id=id
+	override_track=track
+	node.set_meta(ACTIVE,self)
+	if transient:node.visibility_changed.connect(_visible)
+	if autoplay:
+		_start(track.ms)
+		tween.finished.connect(stop,CONNECT_ONE_SHOT)
+
+func _start(ms:float)->void:
 	seek(0.)
 	tween=node.create_tween()
-	tween.tween_method(seek,0.,100.,config.ms*.001)
+	tween.tween_method(seek,0.,100.,ms*.001)
 
 func stop(restore:=true)->void:
 	if tween:tween.kill();tween=null
 	progress=-1.
+	if not override_track.is_empty():
+		override_track={}
+		effect_id=""
+		if is_instance_valid(node):
+			if node.has_meta(ACTIVE) and node.get_meta(ACTIVE)==self:node.remove_meta(ACTIVE)
+			if transient and node.visibility_changed.is_connected(_visible):node.visibility_changed.disconnect(_visible)
 	if restore and is_instance_valid(node):prepare()
 
 func detach()->void:
 	stop()
-	if not is_instance_valid(node):return
+	if transient or not is_instance_valid(node):return
+	if node.has_meta(OWNER) and node.get_meta(OWNER)==self:node.remove_meta(OWNER)
 	node.mouse_entered.disconnect(_trigger)
 	node.visibility_changed.disconnect(_visible)
 	if node is BaseButton:node.button_down.disconnect(_trigger)

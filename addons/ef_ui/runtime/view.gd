@@ -5,10 +5,12 @@ signal action(id:String)
 signal edited(id:String,value:Variant)
 const Design:=preload("design.gd")
 var visuals:=preload("composition.gd").new()
+var player_keys:=Design.Keys.new()
 var rest:={}
 var _boxes:={}
 @export var layout:Dictionary={"canvas":{}}
 # Keep texture references visible to Godot's selected-scene dependency scanner.
+@export_storage var surface_dependencies:Array[Resource]=[]
 @export_storage var image_dependencies:Array[Texture2D]=[]
 @export_storage var runtime_dependencies:Array[Script]=[]
 
@@ -39,6 +41,19 @@ func widget(id:String)->Control:
 
 func set_data(values:Dictionary)->void:
 	visuals.set_data(values)
+
+func emit_event(key:String)->void:
+	visuals.emit_event(key)
+
+func play_effect(id:String,fx:String)->bool:
+	return visuals.play_effect(id,fx)
+
+func _unhandled_key_input(event:InputEvent)->void:
+	if Engine.is_editor_hint() or visuals.designing or not is_visible_in_tree():return
+	if not event is InputEventKey or not event.pressed or event.echo:return
+	var focus:=get_viewport().gui_get_focus_owner()
+	if focus is LineEdit or focus is TextEdit:return
+	if visuals.activate_hotkey(player_keys.action(event)):get_viewport().set_input_as_handled()
 
 func play(id:String)->bool:
 	return visuals.play(id)
