@@ -8,6 +8,9 @@ const Library=preload("library.gd")
 const Bindings=preload("bindings.gd")
 const I=Doc.Items
 const Art=Form.Art
+const LootDoc=preload("../loot/document.gd")
+var open_loot:Callable
+var loot_path:=""
 var source
 var doc:=Doc.new()
 var ui:=Layers.new(self)
@@ -71,6 +74,7 @@ func _ready():
 	draft_timer=timer(autosave)
 	search_timer=timer(func():refresh_list(false))
 	note_timer=timer(func():last_message="";update_status())
+	sync_source()
 	sync_index()
 	var bg:=S.panel(self,S.BG)
 	bg.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
@@ -78,6 +82,8 @@ func _ready():
 	var top:=S.row(S.panel(outer,S.PANE,13,9),7)
 	S.icon(top,"box",S.ACCENT,22)
 	S.cut(S.label(top,"物品工坊",19,S.INK,true))
+	if open_loot.is_valid():
+		S.btn(top,"掉落池","brand",open_loot,"配置掉落组、物品和概率","tint",S.ACCENT,31).name="OpenLoot"
 	dirty=S.label(top,"",13,S.FAINT)
 	undo=S.btn(top,"","undo",step.bind(false),"撤销   Ctrl + Z")
 	redo=S.btn(top,"","redo",step.bind(true),"重做   Ctrl + Shift + Z")
@@ -403,6 +409,8 @@ func more(anchor=null):
 	var opts:=[]
 	if not doc.item.is_empty():
 		opts=[["复制物品    Ctrl + D","copy",create.bind(true)],["复制 ID","link",copy_id],["取消收藏" if favorites.has(doc.item.id) else "收藏物品","star",favorite.bind(doc.item.id)],["删除物品","trash",remove,S.RED]]
+	if open_loot.is_valid() and not doc.item.is_empty():
+		opts.append(["查看掉落引用","link",open_loot.bind(doc.item.id)])
 	opts.append(["重新加载物品库","repeat",reload_items])
 	opts.append(["快捷键","help",shortcuts])
 	ui.actions(opts,anchor)
@@ -416,9 +424,49 @@ func reload_items():
 	if doc.dirty:ui.confirm("重新加载","丢弃未保存的物品修改？","重新加载",reload,true)
 	else:reload.call()
 
+func tag_choices()->Dictionary:
+	sync_source()
+	var options:Dictionary=source.tag_options()
+	if doc.tag_source!=null:
+		var defs:Dictionary=source.doc.catalog.get("tag_dictionary",{})
+		for path in options.keys():
+			if not doc.tag_source.Registry.declared(path,defs):options.erase(path)
+	return options
+
+func _register_tags():
+	var entries:=doc.required_tags.duplicate()
+	var fields:={}
+	ui.show("补登物品标签 · %d 项"%entries.size(),"tag",540,420,"加入能力草稿",func():
+		for path in fields:entries[path]=fields[path].text.strip_edges()
+		var error:String=doc.tag_source.register_tags(entries)
+		if error!="":ui.fail(error);return
+		ui.close()
+		source.refresh()
+		sync_index()
+		notify("已补登到能力草稿。再次保存物品时可确认保存两个库。",S.ACCENT))
+	S.note(ui.body,"请核对下列新增标签的显示名称。补登只修改能力草稿，可在能力工坊撤销。")
+	_tag_fields(entries.keys(),entries,fields,0)
+	ui.focus(fields.values().front())
+
+func _tag_fields(paths:Array,entries:Dictionary,fields:Dictionary,start:int):
+	var end:=mini(start+12,paths.size())
+	for i in range(start,end):
+		var path:String=paths[i]
+		var row:=S.row(ui.body)
+		S.note(row,path,S.SKY)
+		var field:=S.entry(row,entries[path],"显示名称")
+		field.set_meta("tag_path",path)
+		fields[path]=field
+	if end<paths.size():
+		var more_btn:=S.btn(ui.body,"展开更多（剩余 %d 项）"%(paths.size()-end),"",Callable(),"","tint")
+		more_btn.pressed.connect(func():
+			more_btn.queue_free()
+			_tag_fields(paths,entries,fields,end))
+
 func save(force:=false):
 	var focus:=get_viewport().gui_get_focus_owner()
 	if focus and is_ancestor_of(focus):focus.release_focus()
+	sync_source()
 	sync_index()
 	if source.doc.dirty:
 		var errors:=I.validate(doc.data,index)
@@ -434,12 +482,28 @@ func save(force:=false):
 	if source.doc.read_error!="" or Doc.hash_of(source.doc.path)!=source.doc.disk_hash:
 		notify("能力库文件有变化，请先在能力工坊重新加载",S.RED)
 		return
+	var loot_problem:=LootDoc.check_links(loot_path,doc.data)
+	if not loot_problem.is_empty():
+		var previous:Dictionary=LootDoc.API.item_index(I.read(doc.path)).get(loot_problem.get("missing",""),{})
+		ui.show("请检查掉落池引用","warn",490,308)
+		S.note(ui.body,loot_problem.message,S.RED)
+		if loot_problem.has("missing") and not previous.is_empty():
+			S.note(ui.body,"更换 ID 时可以先恢复旧物品，保留新旧两项并保存物品库。切换掉落引用并保存后，再删除旧物品。")
+			S.btn(ui.body,"恢复旧物品到草稿","undo",func():
+				ui.close()
+				doc.append(previous)
+				changed()
+				refresh(true),"","tint").name="RestoreLootItem"
+		return
 	var err:=doc.save(index,force)
 	if err=="conflict":
 		ui.confirm("物品文件已在外部更改","覆盖磁盘上的改动？也可取消后从更多菜单重新加载。","覆盖并保存",save.bind(true),true)
 		return
 	if err!="":
 		if doc.current>=0:reveal(doc.current)
+		if not doc.required_tags.is_empty():
+			_register_tags()
+			return
 		notify(err,S.RED)
 		return
 	update_status()
@@ -523,14 +587,24 @@ func sync_source():
 	var editor=get_tree().get_first_node_in_group("ef_ability")
 	var next=editor.screen if editor and editor.screen._booted else local_source
 	if not is_instance_valid(source) or next!=source:
+		if linked() and source.tree_exiting.is_connected(_detach):source.tree_exiting.disconnect(_detach)
 		source=next
 		source_stamp=-1
 		if linked() and not source.tree_exiting.is_connected(_detach):
 			source.tree_exiting.connect(_detach,CONNECT_ONE_SHOT)
+	_sync_registration()
+
+func _sync_registration():
+	var provider=source.doc if source.doc is Object and source.doc.has_method("register_tags") else null
+	if doc.tag_source==provider:return
+	if is_instance_valid(modal) and modal.visible and not doc.required_tags.is_empty():ui.close()
+	doc.required_tags={}
+	doc.tag_source=provider
 
 func _detach():
 	source=local_source
 	source_stamp=-1
+	_sync_registration()
 	if is_inside_tree():activate.call_deferred()
 
 func open_tool(_id:String):

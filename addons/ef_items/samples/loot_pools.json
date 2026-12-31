@@ -1,0 +1,53 @@
+{
+	"version": 1,
+	"pools": [
+		{
+			"id": "demo.rewards",
+			"name": "晶石奖励",
+			"description": "必得 1 至 3 枚晶石，另有 20% 的机会额外获得 1 枚。",
+			"chance": 100,
+			"mode": "independent",
+			"rolls": 1,
+			"groups": [
+				{
+					"id": "base",
+					"name": "基础奖励",
+					"enabled": true,
+					"chance": 100,
+					"weight": 1,
+					"mode": "weighted",
+					"rolls": 1,
+					"entries": [
+						{
+							"item_id": "demo.crystal",
+							"enabled": true,
+							"chance": 100,
+							"weight": 1,
+							"min": 1,
+							"max": 3
+						}
+					]
+				},
+				{
+					"id": "bonus",
+					"name": "额外奖励",
+					"enabled": true,
+					"chance": 20,
+					"weight": 1,
+					"mode": "weighted",
+					"rolls": 1,
+					"entries": [
+						{
+							"item_id": "demo.crystal",
+							"enabled": true,
+							"chance": 100,
+							"weight": 1,
+							"min": 1,
+							"max": 1
+						}
+					]
+				}
+			]
+		}
+	]
+}

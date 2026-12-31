@@ -6,6 +6,10 @@ var path:String
 var disk_hash:String
 var read_error:=""
 var data:={"version":1,"items":[]}
+## Optional ability editor document. Older stand-alone providers can keep
+## supplying their own tag options without a registration API.
+var tag_source
+var required_tags:={}
 var current:=-1
 var item:Dictionary:
 	get:return data.items[current] if current>=0 and current<data.items.size() else {}
@@ -129,13 +133,39 @@ func move_binding(i:int,offset:int):
 	var b:Dictionary=item.bindings.pop_at(i)
 	if offset!=0:item.bindings.insert(i+offset,b)
 
+func _tag_error()->String:
+	if tag_source==null:return ""
+	if tag_source.dirty or tag_source.read_error!="" or hash_of(tag_source.path)!=tag_source.disk_hash:
+		return "请先保存或重新加载能力工坊的标签字典"
+	var defs:Dictionary=tag_source.catalog.get("tag_dictionary",{})
+	var previous:Variant=null
+	for i in data.items.size():
+		var row:Dictionary=data.items[i]
+		for tag in row.tags:
+			if tag_source.Registry.declared(tag,defs):continue
+			# Read the current disk version only for unknown paths. A template,
+			# recovered draft or forced save must not invent legacy exemptions.
+			if previous==null:
+				var disk:=Items.read(path)
+				if disk.is_empty():return "无法读取原物品库，请先检查文件"
+				previous={}
+				for old in disk.items:previous[old.id]=old.tags
+			if tag in previous.get(row.id,[]):continue
+			if required_tags.is_empty():select(i)
+			required_tags[tag]=String(tag).rsplit(".",true,1)[-1].capitalize()
+	if required_tags.is_empty():return ""
+	return "请先登记新增物品标签 · "+"、".join(required_tags.keys())
+
 func save(index:Dictionary,force:=false)->String:
+	required_tags={}
 	if read_error!="":return read_error
 	var errors:=Items.validate(data,index)
 	if not errors.is_empty():
 		select(errors[0].row)
 		return errors[0].message
 	if not force and hash_of(path)!=disk_hash:return "conflict"
+	var problem:=_tag_error()
+	if problem!="":return problem
 	var error:=Items.write(data,path)
 	if error!=OK:return "写入失败 · "+error_string(error)
 	disk_hash=hash_of(path)

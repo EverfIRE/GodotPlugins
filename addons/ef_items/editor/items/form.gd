@@ -150,7 +150,7 @@ func tags_for(a:Dictionary):
 		S.btn(tags,t,"cross",func():var arr:Array=a.tags.duplicate();arr.erase(t);h.change("tags",arr,true),"移除标签","tint",S.SKY,29)
 	var add:=S.btn(tags,"添加标签","plus",Callable(),"从能力工坊的共享标签字典选择","ink",S.ACCENT,29)
 	add.pressed.connect(func():
-		var opts:Dictionary=h.source.tag_options()
+		var opts:Dictionary=h.tag_choices()
 		for tag in a.tags:opts.erase(tag)
 		if opts.is_empty():h.notify("请先在标签字典中新建标签",S.GOLD);return
 		h.ui.choices(add,opts,func(t):h.change("tags",a.tags+[t],true),"",true))

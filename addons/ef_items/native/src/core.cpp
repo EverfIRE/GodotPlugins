@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include "loot.hpp"
 
 using namespace godot;
 namespace {
@@ -165,8 +166,10 @@ public:
 };
 
 void initialize(ModuleInitializationLevel level) {
-    if (level == MODULE_INITIALIZATION_LEVEL_SCENE)
+    if (level == MODULE_INITIALIZATION_LEVEL_SCENE) {
         GDREGISTER_CLASS(EFItemRuntime);
+        GDREGISTER_CLASS(EFLootRuntime);
+    }
 }
 void terminate(ModuleInitializationLevel) {}
 } // namespace

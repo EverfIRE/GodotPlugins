@@ -14,6 +14,39 @@ func check(ok:bool,detail:String):
 func frames(count:=3):
 	for i in count:await get_tree().process_frame
 
+func probe_loot(plugin):
+	var screen=plugin.screen
+	check(screen.open_loot.is_valid(),"loot entry missing")
+	screen.open_loot.call("demo.crystal")
+	await frames()
+	var loot=plugin.loot
+	check(is_instance_valid(loot),"loot screen creation")
+	if not is_instance_valid(loot):return
+	check(loot.is_visible_in_tree() and loot.size.x>100 and not screen.visible,"loot editor hidden")
+	check(loot.doc.read_error=="" and loot.doc.pool().get("id")=="demo.rewards","loot sample")
+	var api=loot.API.new()
+	check(api.load_project().is_empty() and api.backend()=="cpp","loot standalone runtime")
+	var plan=api.plan_drop("demo.rewards",12,{"source_id":"demo.chest"})
+	check(plan.ok and plan.drops.size()==1 and plan.drops[0].item_id=="demo.crystal","loot item reference")
+	loot.reveal_pool("demo.rewards",true)
+	check(loot._simulation and loot.doc.g==-1 and loot.doc.pool().id=="demo.rewards","direct pool simulation")
+	loot.reveal_pool("demo.rewards")
+	check(not loot._simulation and loot.doc.g==-1,"direct pool editing")
+	loot.doc.edit("name","晶石补给")
+	check(plugin._get_unsaved_status("").contains("掉落池"),"loot unsaved status")
+	loot.go_to_item.call("demo.crystal")
+	await frames()
+	check(screen.is_visible_in_tree() and screen.doc.item.id=="demo.crystal" and not loot.visible,"return to item")
+	screen.open_loot.call()
+	await frames()
+	check(plugin.loot==loot and loot.doc.pool().name=="晶石补给","preserve loot edits")
+	loot.save()
+	check(not loot.doc.dirty and plugin.Seed.ensure()==OK,"loot save")
+	check(api.load_project().is_empty() and api.get_pool("demo.rewards").name=="晶石补给","preserve loot data")
+	plugin.reveal_record("demo.crystal")
+	await frames()
+	check(screen.is_visible_in_tree() and not loot.visible,"item jump from external editor")
+
 func ui_key(screen,code:Key,ctrl:=false):
 	for pressed in [true,false]:
 		var event:=InputEventKey.new()
@@ -148,6 +181,7 @@ func run():
 				await frames()
 				check(screen.modal.visible,"binding simulation")
 				screen.ui.close()
+				await probe_loot(plugin)
 				var api=screen.I.API.new()
 				api.configure(screen.source.doc.catalog)
 				var lib=screen.I.new()
