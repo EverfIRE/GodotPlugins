@@ -39,7 +39,50 @@ static func shape(data) -> bool:
 			elif not valid_fields(o):return false
 	return not data.boards.is_empty()
 
+## Old v1 graphs used a cinematic cue or just the node ID.
+static func handler_id(node:Dictionary)->String:
+	for key in ["handler_id","cue","id"]:
+		var value:Variant=node.get(key,"")
+		if value is String and value!="":return value
+	return ""
+
+static var _handler_pattern:=RegEx.create_from_string(r"^[\p{L}\p{N}\p{M}._:/-]{1,128}\z")
+
+static func valid_handler_id(id:String)->bool:
+	return id.length()<=128 and _handler_pattern.search(id)!=null
+
+static func external_issue(node:Dictionary)->String:
+	if not node.get("external",false):return ""
+	if node.get("kind") not in ["对话","演出"]:return "仅对话和演出支持外部回执"
+	if not node.get("handler_id","") is String or not valid_handler_id(handler_id(node)):
+		return "处理器 ID 请使用 1 至 128 个字母、汉字、数字或 . _ : / -"
+	var seconds:Variant=node.get("timeout_seconds",0.0)
+	if typeof(seconds) not in [TYPE_FLOAT,TYPE_INT] or not is_finite(seconds) or seconds<0 or seconds>86400:
+		return "回执超时需在 0 至 86400 秒之间，0 表示不限时"
+	return ""
+
+static func external_ports_issue(edges:Array)->String:
+	var seen:={}
+	for e in edges:
+		if e.port not in ["next","failed"] or e.has("condition"):return "外部回执只支持继续与失败两个无条件分支"
+		if seen.has(e.port):return "重复的分支出口 · "+e.port
+		seen[e.port]=true
+	for port in ["next","failed"]:
+		if not seen.has(port):return "未连接「"+PORTS[port]+"」分支"
+	return ""
+
+static func valid_external_pending(node:Dictionary,pending:Dictionary)->bool:
+	if pending.get("kind")!=node.kind or pending.get("external")!=true:return false
+	if external_issue(pending)!="" or handler_id(pending)!=handler_id(node):return false
+	var timeout:float=node.get("timeout_seconds",0.0)
+	if pending.get("timeout_seconds",0.0)!=timeout:return false
+	if not pending.has("receipt_remaining"):return true
+	var left:Variant=pending.receipt_remaining
+	return typeof(left) in [TYPE_INT,TYPE_FLOAT] and is_finite(left) and left>0 and left<=timeout
+
 static func valid_fields(o:Dictionary) -> bool:
+	if not o.get("handler_id","") is String:return false
+	if typeof(o.get("timeout_seconds",0)) not in [TYPE_INT,TYPE_FLOAT] or not is_finite(o.get("timeout_seconds",0)):return false
 	if not o.get("actions",[]) is Array:return false
 	for k in ["tags","writers","readers","deny_writers","deny_readers"]:
 		if not o.has(k):continue

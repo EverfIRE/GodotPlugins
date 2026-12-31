@@ -6,6 +6,7 @@ signal external_requested(packet:Dictionary)
 signal effect_requested(packet:Dictionary)
 signal changed
 
+const Lib = preload("library.gd")
 const PAUSE_CONTEXT := {"对话":"NPC 对话","演出":"剧情演出","选择":"剧情选择"}
 const MAX_STEPS := 512
 var current := ""
@@ -477,6 +478,9 @@ func restore(snap:Dictionary,freeze:bool=false) -> bool:
 	if snap.status=="external" or (snap.status=="waiting" and current_kind in ["对话","演出"]):
 		if current_kind not in ["对话","演出"] or snap.pending.get("id")!=snap.current: return false
 		if not _number(snap.pending.get("request_id")) or snap.pending.request_id!=snap.request_id: return false
+		if int(snap.pending.request_id)!=snap.pending.request_id:return false
+		if (snap.status=="external")!=nodes[snap.current].get("external",false):return false
+		if snap.status=="external" and not Lib.valid_external_pending(nodes[snap.current],snap.pending):return false
 	for entry in snap.history:
 		if not entry is String: return false
 	for entry in snap.unknowns:

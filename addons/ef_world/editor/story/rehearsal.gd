@@ -85,6 +85,29 @@ func toggle_running():
 	if running:stack.append(host.sim.snapshot())
 	host.panel()
 
+func receipt_controls(box:VBoxContainer,node:Dictionary):
+	var request_id:int=host.sim.pending.request_id
+	var timeout:float=node.get("timeout_seconds",0.0)
+	S.line(box)
+	S.note(box,Lib.handler_id(node),S.ACCENT,14)
+	var limit:="不限时" if timeout==0 else F.display(timeout)+" 秒后超时"
+	S.note(box,limit+"。试演仅模拟回执，不调用游戏处理器。",S.SUB,12)
+	var top:=S.row(box,6)
+	var bottom:=S.row(box,6)
+	S.fill(S.btn(top,"模拟成功","check",respond.bind(request_id,true,"成功"),"继续流程","primary")).name="ReceiptSuccess"
+	S.fill(S.btn(top,"模拟失败","cross",respond.bind(request_id,false,"失败"),"进入失败分支","tint",S.RED)).name="ReceiptFailure"
+	S.fill(S.btn(bottom,"模拟取消","back",respond.bind(request_id,false,"取消"),"进入失败分支","outline")).name="ReceiptCancel"
+	var expire:=S.btn(bottom,"模拟超时","clock",respond.bind(request_id,false,"超时"),"立即进入失败分支" if timeout>0 else "当前节点不限时","outline")
+	S.fill(expire)
+	expire.name="ReceiptTimeout"
+	expire.disabled=timeout==0
+
+func respond(request_id:int,success:bool,result:String):
+	var game=host.sim
+	if game.status!="external" or game.pending.get("request_id")!=request_id:return
+	act(game.ack.bind(success,request_id))
+	host.notify("已模拟"+result+(" · 继续流程" if success else " · 进入失败分支"),S.ACCENT if success else S.GOLD)
+
 func render(p:VBoxContainer):
 	ticker=null
 	var game=host.sim
@@ -116,8 +139,8 @@ func render(p:VBoxContainer):
 	elif game.status in ["waiting","external"]:
 		match o.kind:
 			"演出","对话":
-				S.btn(box,"继续" if game.status=="waiting" else "模拟回执成功","next",act.bind(game.ack),"","primary")
-				if game.status=="external":S.btn(box,"模拟失败","cross",act.bind(game.ack.bind(false)),"","ink",S.RED)
+				if game.status=="external":receipt_controls(box,o)
+				else:S.btn(box,"继续","next",act.bind(game.ack),"","primary")
 			"计时":
 				ticker=S.note(box,timer_text(),S.GOLD,17)
 				var controls:=S.row(box,4)

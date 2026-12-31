@@ -5,6 +5,7 @@
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_string_array.hpp>
 #include <algorithm>
+#include <cmath>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -16,6 +17,61 @@ struct Hash {
 };
 template <class T> using Table = std::unordered_map<String, T, Hash>;
 using Set = std::unordered_set<String, Hash>;
+
+// A stable request survives save/load. A delivery lease only lives for one
+// handler invocation, so an old callback cannot complete a replacement.
+class EFWorldReceipt : public RefCounted {
+    GDCLASS(EFWorldReceipt, RefCounted)
+
+    int64_t sequence = 0;
+    int64_t active = 0;
+    bool consumed = false;
+    const Variant paused = String::utf8("游戏暂停"), debug = String::utf8("调试暂停");
+    const Variant unfocused = String::utf8("游戏失去焦点"), loading = String::utf8("场景加载");
+
+protected:
+    static void _bind_methods() {
+        ClassDB::bind_method(D_METHOD("identity", "run", "task", "node", "request"), &EFWorldReceipt::identity);
+        ClassDB::bind_method(D_METHOD("claim"), &EFWorldReceipt::claim);
+        ClassDB::bind_method(D_METHOD("withdraw"), &EFWorldReceipt::withdraw);
+        ClassDB::bind_method(D_METHOD("take", "lease", "result"), &EFWorldReceipt::take);
+        ClassDB::bind_method(D_METHOD("advance", "remaining", "delta", "contexts"), &EFWorldReceipt::advance);
+    }
+
+public:
+    String identity(int64_t run, const String &task, const String &node, int64_t request) const {
+        return String::num_int64(run) + "/" + String::num_int64(request) + "/" +
+                String::num_int64(task.length()) + ":" + task + node;
+    }
+
+    int64_t claim() {
+        if (consumed || active != 0) return 0;
+        active = ++sequence;
+        return active;
+    }
+
+    void withdraw() { active = 0; }
+
+    // Lease zero is reserved for the owner's explicit cancel/timeout action.
+    int take(int64_t lease, const String &result) {
+        if (consumed || (lease == 0 ? result != "cancelled" && result != "timeout" : lease != active))
+            return 0;
+        if (result != "success" && result != "failed" && result != "cancelled" &&
+                !(lease == 0 && result == "timeout")) return 0;
+        consumed = true;
+        active = 0;
+        return result == "success" ? 1 : -1;
+    }
+
+    // Timeout uses online frame time. Dialogue and cinematic contexts pause
+    // gameplay clocks, but must not stop their own receipt deadlines.
+    double advance(double remaining, double delta, const Dictionary &contexts) const {
+        if (remaining <= 0.0 || !std::isfinite(delta) || delta <= 0.0 ||
+                contexts.has(paused) || contexts.has(debug) || contexts.has(unfocused) || contexts.has(loading))
+            return remaining;
+        return delta + 1e-9 >= remaining ? 0.0 : remaining - delta;
+    }
+};
 
 class EFWorldGraph : public RefCounted {
     GDCLASS(EFWorldGraph, RefCounted)
@@ -154,8 +210,10 @@ public:
 };
 
 void initialize(ModuleInitializationLevel level) {
-    if (level == MODULE_INITIALIZATION_LEVEL_SCENE)
+    if (level == MODULE_INITIALIZATION_LEVEL_SCENE) {
         GDREGISTER_CLASS(EFWorldGraph);
+        GDREGISTER_CLASS(EFWorldReceipt);
+    }
 }
 void terminate(ModuleInitializationLevel) {}
 } // namespace

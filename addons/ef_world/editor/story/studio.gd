@@ -19,6 +19,8 @@ var sim:=Story.new()
 var rehearsal:=Rehearsal.new()
 var inspector:=Inspector.new()
 var catalogs:={"item":{},"actor":{},"ability":{}}
+## Optional host suggestions. Opening a story never creates or calls a handler.
+var handler_ids:=PackedStringArray()
 var sites:={}
 var modal:ColorRect
 var shade:ColorRect
@@ -592,7 +594,7 @@ func connect_nodes(src:String,dest:String,port:=""):
 		ask_text("填写选项文本",doc.objects[dest].name,func(txt):edit("添加选项",func():doc.link(src,dest,k,txt)))
 	else:edit("连接节点",func():doc.link(src,dest,k,""))
 
-func pick_dest(button:Button,id:String):
+func pick_dest(button:Button,id:String,port:=""):
 	var opts:={}
 	for o in doc.objects.values():
 		if o.id!=id and o.kind!="状态":opts[o.id]=o.name+" · "+o.kind
@@ -600,7 +602,7 @@ func pick_dest(button:Button,id:String):
 		if not doc.board.pos.has(target):
 			var p:=free_point()
 			edit("加入画布",func():doc.place(target,p))
-		connect_nodes(id,target),"",true)
+		connect_nodes(id,target,port),"",true)
 
 func object_menu(anchor=null):
 	var id:=doc.selected

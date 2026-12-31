@@ -69,7 +69,8 @@ func render(parent:VBoxContainer,o:Dictionary):
 			text_field(parent,o,"text",{"对话":"角色台词","选择":"选择提示","演出":"演出说明"}[o.kind])
 			if o.kind!="选择":
 				if o.kind=="演出":line(parent,o,"cue","演出标识")
-				flag(parent,o,"external","等待游戏系统回执",false)
+				flag(parent,o,"external","等待游戏系统回执",false).name="ExternalReceipt"
+				if o.get("external",false):receipt_fields(parent,o)
 		_:text_field(parent,o,"text","目标描述" if o.kind=="任务" else "内容说明")
 	if o.kind!="状态":
 		outgoing(parent,o)
@@ -142,12 +143,64 @@ func resource(p:Control,o:Dictionary,k:String,title:String):
 	option(row,{"":"无"}.merged(host.catalogs[k]),curr,func(key):put(o,k,key))
 	if curr!="":S.btn(row,"","next",host.jump.bind(k,curr),"跳转到来源工坊","tint",S.ACCENT,28)
 
-func flag(p:Control,o:Dictionary,k:String,title:String,default_value:=true):
+func flag(p:Control,o:Dictionary,k:String,title:String,default_value:=true)->CheckBox:
 	var ck:=CheckBox.new()
 	ck.text=title
 	ck.button_pressed=o.get(k,default_value)
 	ck.toggled.connect(func(v):put(o,k,v))
 	S.add(p,ck)
+	return ck
+
+func receipt_fields(parent:Control,o:Dictionary):
+	var box:=S.col(S.panel(parent,S.CARD,10,8,7,S.EDGE),6)
+	var heading:=S.row(box)
+	S.cut(S.label(heading,"处理器 ID",13,S.INK,true))
+	var pick_id:=S.btn(heading,"选择已有","down",Callable(),"查看工程和剧情库中的处理器 ID","tint",S.ACCENT,26)
+	pick_id.name="ReceiptChoices"
+	pick_id.pressed.connect(pick_handler.bind(pick_id,o))
+	var current:String=o.get("handler_id","")
+	var id:=input(box,current,func(value):
+		var custom:String=value.strip_edges()
+		if custom!="" and not Lib.valid_handler_id(custom):
+			host.notify(Lib.external_issue(o.merged({"handler_id":custom},true)),S.RED)
+			host.panel.call_deferred()
+			return
+		put(o,"handler_id",custom),"输入自定义 ID，如 scene.intro")
+	id.name="ReceiptID"
+	id.tooltip_text="输入 1 至 128 个字母、汉字、数字或 . _ : / -，不要使用空格。"
+	var issue:=Lib.external_issue(o)
+	if not issue.is_empty():S.note(box,issue,S.RED,12)
+	elif current.is_empty():
+		var source:="演出标识" if o.get("cue","")!="" else "节点 ID"
+		S.note(box,"未填处理器 ID，沿用%s「%s」。"%[source,Lib.handler_id(o)],S.GOLD,12)
+	elif not host.handler_ids.is_empty() and not host.handler_ids.has(current):
+		S.note(box,"工程清单中没有此 ID，请确认运行时会注册。",S.GOLD,12)
+	var row:=label_row(box,"超时（秒）")
+	var timeout:=input(row,display(o.get("timeout_seconds",0)),func(value):
+		var seconds=0 if value.strip_edges().is_empty() else parse_value(value)
+		var error:=Lib.external_issue(o.merged({"timeout_seconds":seconds},true))
+		if not error.is_empty():
+			host.notify(error,S.RED)
+			host.panel.call_deferred()
+			return
+		put(o,"timeout_seconds",seconds),"0")
+	timeout.name="ReceiptTimeoutSeconds"
+	timeout.tooltip_text="允许小数，最长 86400 秒。"
+	S.note(box,"0 表示不限时。失败、取消和超时都走失败分支。",S.SUB,12)
+
+func pick_handler(anchor:Button,o:Dictionary):
+	var choices:={}
+	for id in host.handler_ids:
+		if Lib.valid_handler_id(id):choices[id]="工程 · "+id
+	for node in host.doc.objects.values():
+		if node.kind not in ["对话","演出"]:continue
+		if not node.get("external",false) and node.get("handler_id","")=="":continue
+		var id:=Lib.handler_id(node)
+		if Lib.valid_handler_id(id) and not choices.has(id):choices[id]="剧情库 · "+id
+	if choices.is_empty():
+		host.notify("暂无已有处理器，请直接输入自定义 ID。",S.GOLD)
+		return
+	host.ui.choices(anchor,choices,func(key):put(o,"handler_id",key),o.get("handler_id",""),true)
 
 static func parse_value(txt:String):
 	var s:=txt.strip_edges()
@@ -241,12 +294,16 @@ func change_event(o:Dictionary,key:String):
 func outgoing(parent:Control,o:Dictionary):
 	if Lib.outputs(o).is_empty():return
 	var edges:Array=host.doc.edges[o.id]
+	var receipt:bool=o.kind in ["对话","演出"] and o.get("external",false)
+	if receipt:
+		var issue:=Lib.external_ports_issue(edges)
+		if not issue.is_empty():S.note(parent,issue,S.RED,13)
 	if not fold(parent,o,"out","后续流程   "+str(edges.size()),true):return
 	for e in edges:
 		var target:Dictionary=host.doc.objects.get(e.to,{})
 		var row:=S.row(parent,4)
 		var color:Color=Board.PORT_COLOR.get(e.port,S.ACCENT)
-		S.label(row,Lib.PORTS.get(e.port,e.port),12,color)
+		S.label(row,"成功" if receipt and e.port=="next" else Lib.PORTS.get(e.port,e.port),12,color)
 		var b:=S.btn(row,target.get("name","目标失效"),"next",host.select.bind(e.to),"前往目标","tint",color,28)
 		S.fill(b)
 		b.clip_text=true
@@ -263,12 +320,20 @@ func outgoing(parent:Control,o:Dictionary):
 					S.btn(parent,"移除条件，始终显示","cross",set_gate.bind(e,{}),"","quiet",S.GOLD,26)
 			else:
 				S.btn(parent,"添加选项出现条件","filter",set_gate.bind(e,Lib.create("条件","").condition),"只在条件成立时显示此选项","quiet",S.SUB,25)
+	if receipt:
+		for port in Lib.outputs(o):
+			if edges.any(func(e):return e.port==port):continue
+			var label:="成功" if port=="next" else "失败"
+			var connect_btn:=S.btn(parent,"连接"+label+"分支","link",Callable(),"选择已有目标","tint",Board.PORT_COLOR.get(port,S.ACCENT),29)
+			connect_btn.name="ReceiptConnect"+port.capitalize()
+			connect_btn.pressed.connect(host.pick_dest.bind(connect_btn,o.id,port))
 	if edges.size()<Lib.outputs(o).size() or o.kind=="选择":
 		var row:=S.row(parent,5)
 		var create:=S.btn(row,"接新节点","plus",Callable(),"创建并连接","outline")
 		create.pressed.connect(func():host.create_menu(create,o.id))
-		var pick_btn:=S.btn(row,"连接已有","link",Callable(),"引用已存在对象","tint")
-		pick_btn.pressed.connect(host.pick_dest.bind(pick_btn,o.id))
+		if not receipt:
+			var pick_btn:=S.btn(row,"连接已有","link",Callable(),"引用已存在对象","tint")
+			pick_btn.pressed.connect(host.pick_dest.bind(pick_btn,o.id))
 
 func set_gate(edge:Dictionary,condition:Dictionary):
 	host.edit("修改选项出现条件",func():

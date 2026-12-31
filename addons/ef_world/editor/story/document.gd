@@ -219,6 +219,13 @@ func issues(catalogs:Dictionary)->Array:
 				if not (amount is String and amount.begins_with("$")) and (typeof(amount) not in [TYPE_FLOAT,TYPE_INT] or amount!=int(amount)):
 					problem.call(id,"物品数量必须是整数或动态绑定")
 			elif a.op!="signal":problem.call(id,"不支持的动作 · "+a.op)
+		if o.get("external",false):
+			var issue:=Lib.external_issue(o)
+			if not issue.is_empty():problem.call(id,issue)
+			if o.kind in ["对话","演出"]:
+				var branch_issue:=Lib.external_ports_issue(edges[id])
+				if not branch_issue.is_empty():problem.call(id,branch_issue)
+				continue
 		var used:=[]
 		var fallback:=false
 		for e in edges[id]:
