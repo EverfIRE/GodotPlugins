@@ -2,10 +2,24 @@
 extends RefCounted
 const S:=preload("skin.gd")
 const Motion:=preload("../runtime/motion.gd")
+const Effects:=preload("../runtime/effects.gd")
+var bind_effect:Callable
+var effect_id:=""
+var picker:Button
+var new_fx:Button
+var rename_fx:Button
+var duplicate_fx:Button
+var delete_fx:Button
+var library:VBoxContainer
+var name_input:LineEdit
+var _tracks:={}
+var _preset:=""
 var host
 var body:VBoxContainer
 var guide:Label
 var presets:=[]
+var grid:=GridContainer.new()
+var replace_fx:Button
 var trigger:Button
 var ease:Button
 var scrub:=HSlider.new()
@@ -29,10 +43,19 @@ var _width:=-1.
 
 func _init(editor,parent:Control):
 	host=editor
-	var title:=S.row(parent,5)
-	S.cut(S.label(title,"动效预设",13,S.INK,true))
-	S.btn(title,"清除","repeat",clear,"移除此图层动效，可撤销","quiet",S.SUB,27)
-	var grid:=GridContainer.new()
+	library=S.col(parent,5)
+	var title:=S.row(library,5)
+	S.cut(S.label(title,"组件动效",13,S.INK,true))
+	replace_fx=S.btn(title,"换预设","down",_replace_menu,"用预设替换当前动效，可撤销","outline",S.SUB,28)
+	new_fx=S.btn(title,"新增","plus",_new_menu,"为此组件创建一段独立动效","tint",S.ACCENT,28)
+	var tools:=S.row(library,3)
+	picker=S.btn(tools,"默认动效","down",_choose_menu,"选择当前编辑的动效","outline",S.SUB,30)
+	S.fill(picker)
+	picker.clip_text=true
+	picker.alignment=HORIZONTAL_ALIGNMENT_LEFT
+	rename_fx=S.btn(tools,"","edit",_name_dialog.bind(true),"重命名，保留事件引用","quiet",S.SUB,26)
+	duplicate_fx=S.btn(tools,"","copy",duplicate_effect,"复制当前动效","quiet",S.SUB,26)
+	delete_fx=S.btn(tools,"","trash",clear,"删除当前动效，可撤销","quiet",S.RED,26)
 	grid.columns=2
 	grid.add_theme_constant_override("h_separation",5)
 	grid.add_theme_constant_override("v_separation",5)
@@ -98,16 +121,31 @@ func _init(editor,parent:Control):
 
 func refresh(row:Dictionary,id:String,editable:bool,changed:bool)->void:
 	_id=id
-	if data!=row.get("motion",{}):_paths.clear()
-	data=row.get("motion",{})
+	_tracks=row.get("effects",{})
+	if changed or (effect_id!="" and not _tracks.has(effect_id)):
+		effect_id="" if row.has("motion") or _tracks.is_empty() else _tracks.keys().front()
+		_at=0.
+	var track:Dictionary=row.get("motion",{}) if effect_id=="" else _tracks[effect_id].motion
+	if data!=track:_paths.clear()
+	data=track
 	_active=editable
-	if changed:_at=0.
+	new_fx.disabled=not editable or _tracks.size()>=Effects.LIMIT
+	duplicate_fx.disabled=new_fx.disabled or data.is_empty()
+	delete_fx.disabled=not editable or data.is_empty()
+	rename_fx.disabled=not editable or effect_id==""
+	picker.text=("默认动效" if row.has("motion") else "默认动效 · 空") if effect_id=="" else _tracks[effect_id].name
+	picker.tooltip_text=picker.text+"    "+effect_id if effect_id!="" else "默认动效可自动触发。新增动效可在交互页独立绑定。"
+	picker.disabled=_tracks.is_empty()
 	for b in presets:b.disabled=not editable
 	body.visible=not data.is_empty()
-	guide.text="选择预设，再拖动时间轴查看效果。修改中间时刻的数值会自动加帧。" if editable else "先选择一个可见且未锁定的组件。"
+	grid.visible=not body.visible
+	replace_fx.visible=body.visible
+	replace_fx.disabled=not editable
+	guide.text="选择预设创建默认动效，或点「新增」建立可独立触发的动效。" if editable else "先选择一个可见且未锁定的组件。"
 	if not body.visible:return
 	sync_shortcuts()
-	trigger.text=Motion.TRIGGERS[data.trigger]
+	trigger.text=Motion.TRIGGERS[data.trigger] if effect_id=="" else "绑定事件"
+	trigger.tooltip_text="在交互页为此动效指定触发事件" if effect_id!="" else "在什么情况下播放"
 	ease.text=Motion.EASING[data.ease]
 	if not duration.has_focus():duration.text=str(int(data.ms))
 	duration.editable=editable
@@ -117,13 +155,26 @@ func refresh(row:Dictionary,id:String,editable:bool,changed:bool)->void:
 func sync_shortcuts()->void:
 	var keys=host.commands
 	if _active and body.visible:
-		guide.text="点击轨道后，%s / %s 切换帧，%s 加帧，%s 删除中间帧。"%[keys.shortcut("down"),keys.shortcut("up"),keys.shortcut("add"),keys.shortcut("delete")]
+		guide.text="拖动定位，修改数值会自动加帧。"
 	remove.tooltip_text="删除中间关键帧  "+keys.shortcut("delete")
 	add.tooltip_text="在当前位置添加关键帧  "+keys.shortcut("add")
-	curve.tooltip_text="青色为不透明度，蓝色为缩放。点击轨道定位，靠近关键帧自动吸附。%s 复制选中的帧。"%keys.shortcut("duplicate")
+	curve.tooltip_text="青色为不透明度，蓝色为缩放。点击轨道定位，靠近关键帧自动吸附。\n%s 上一帧，%s 下一帧，%s 复制帧。"%[keys.shortcut("down"),keys.shortcut("up"),keys.shortcut("duplicate")]
 
 func handle_action(id:String,focus:Control)->bool:
 	if not focus or id not in ["delete","add","up","down","duplicate","cut"]:return false
+	if library.is_visible_in_tree() and library.is_ancestor_of(focus):
+		if not _active:return true
+		if picker.disabled:new_fx.grab_focus()
+		else:picker.grab_focus()
+		match id:
+			"delete":clear()
+			"add":_new_menu()
+			"duplicate":duplicate_effect()
+			"up","down":
+				var ids:=[""]+_tracks.keys()
+				select_effect(ids[posmod(ids.find(effect_id)+(1 if id=="up" else -1),ids.size())])
+			"cut":host._notify("请先在画布中选择要剪切的组件",S.GOLD)
+		return true
 	if not timeline.is_visible_in_tree() or not timeline.is_ancestor_of(focus):return false
 	if not _active or data.is_empty() or host.doc.selected!=_id:return true
 	# A tool button can become disabled immediately after changing a key.
@@ -152,39 +203,134 @@ func handle_action(id:String,focus:Control)->bool:
 		"cut":host._notify("要剪切组件，请先在画布或图层中选择它",S.GOLD)
 	return true
 
-func _track()->Motion:
+func _choose_menu()->void:
+	var choices:={"":"默认动效" if host.doc.entry.has("motion") else "默认动效 · 空"}
+	for id in _tracks:
+		choices[id]="%s   ·   %d ms"%[_tracks[id].name,_tracks[id].motion.ms]
+	host.ui.choices(picker,choices,select_effect,effect_id)
+
+func select_effect(id:String)->void:
+	if id!="" and not _tracks.has(id):return
+	stop()
+	effect_id=id
+	_at=0.
+	refresh(host.doc.entry,_id,_active,false)
+
+func _replace_menu()->void:
+	host.ui.choices(replace_fx,Motion.PRESETS,apply)
+
+func _new_menu()->void:
+	if new_fx.disabled:return
+	host.ui.choices(new_fx,Motion.PRESETS,func(id):
+		_preset=id
+		_name_dialog(false))
+
+func _name_dialog(rename:bool)->void:
+	if not _active or (rename and not _tracks.has(effect_id)):return
+	stop()
+	var initial:String=_tracks[effect_id].name if rename else Effects.unique_name(_tracks,Motion.PRESETS[_preset])
+	host.ui.show("重命名动效" if rename else "新增动效","effect",400,275,"确认" if rename else "创建",_accept_name.bind(rename))
+	name_input=host.ui.hint(host.ui.body,"动效名称",initial,"例如  受到攻击")
+	name_input.max_length=Effects.NAME_MAX
+	S.note(host.ui.body,"只改显示名，已有事件仍指向 "+effect_id if rename else "以「%s」为起点。创建后可编辑关键帧，再绑定触发事件。"%Motion.PRESETS[_preset],S.SUB,13)
+	host.ui.focus(name_input)
+
+func _accept_name(rename:bool)->void:
+	var title:=name_input.text.strip_edges()
+	if title.is_empty():host.ui.fail("请填写动效名称");return
+	for key in _tracks:
+		if (not rename or key!=effect_id) and _tracks[key].name==title:
+			host.ui.fail("此组件已有同名动效，请换个名称")
+			return
+	host.ui.close()
+	if rename:
+		var next:=_tracks.duplicate()
+		next[effect_id]={"name":title,"motion":data}
+		host._property({"effects":next})
+	else:_create(title,Motion.preset(_preset))
+
+func _create(title:String,track:Dictionary)->void:
+	if not _active or _tracks.size()>=Effects.LIMIT:return
+	stop()
+	var next:=_tracks.duplicate()
+	var id:=Effects.create(next,title,track)
+	if id=="":return
+	effect_id=id
+	_at=0.
+	host._property({"effects":next})
+	if curve.is_visible_in_tree():curve.grab_focus()
+	play()
+
+func duplicate_effect()->void:
+	if duplicate_fx.disabled:return
+	_create(picker.text+" 副本",data)
+
+func _target()->Control:
 	var preview=host.canvas.preview
-	if _id.begins_with("widget_"):
-		var visuals=preview.active_visuals() if preview.has_method("active_visuals") else preview.visuals
-		return visuals.motions.get(_id)
-	for node in preview.find_children("*","Control",true,false):
-		if node.is_visible_in_tree() and node.get_meta(&"ef_track_id","")==_id and node.has_meta(&"ef_track"):return node.get_meta(&"ef_track")
-	return null
+	var active=preview.active_visuals() if preview.has_method("active_visuals") else preview.visuals
+	return active.controls.get(_id)
+
+func _track()->Motion:
+	var node:=_target()
+	if not is_instance_valid(node):return null
+	if effect_id!="":return Effects.preview(node,effect_id,data)
+	return node.get_meta(Motion.OWNER) if node.has_meta(Motion.OWNER) else null
 
 func _write(track:Dictionary)->void:
 	if not _active:return
 	stop()
-	host._property({"motion":track})
+	if effect_id=="":
+		host._property({"motion":track})
+	else:
+		track.trigger="manual"
+		var next:=_tracks.duplicate()
+		next[effect_id]={"name":_tracks[effect_id].name,"motion":track}
+		host._property({"effects":next})
 	seek(_at)
 
 func apply(id:String)->void:
 	if not _active:return
 	var preset:=Motion.preset(id)
-	if id=="tap" and host.doc.entry.get("kind","") in ["label","image","frame","panel","progress"]:preset.trigger="enter"
+	if id=="tap" and not host.schema.can_press(host.doc.screen,_id,host.doc.entry):preset.trigger="enter"
 	_at=0.
 	_write(preset)
 	if curve.is_visible_in_tree():curve.grab_focus()
 	play()
 
 func clear()->void:
+	if not _active or data.is_empty():return
+	var page:Dictionary=host.doc.data[host.doc.screen]
+	for source in page:
+		var row:Dictionary=page[source]
+		var rules:Array=row.get("events",[])
+		if effect_id=="":
+			rules=rules+row.get("reactions",[])
+			if row.has("link"):rules.append(row.link)
+		for rule in rules:
+			var target:String=rule.get("target","")
+			if target=="":target=source
+			if target==_id and rule.get("effect")=="play" and rule.get("fx","")==effect_id:
+				host._notify("「%s」的事件正在使用此动效，请先修改交互绑定"%host.canvas.labels.get(source,source),S.GOLD)
+				return
 	stop()
-	host._property({"motion":{}})
+	if effect_id=="":
+		host._property({"motion":{}})
+	else:
+		var next:=_tracks.duplicate()
+		next.erase(effect_id)
+		effect_id=""
+		_at=0.
+		host._property({"effects":next})
+	if new_fx.is_visible_in_tree():new_fx.grab_focus()
 
 func _trigger()->void:
+	if effect_id!="":
+		host.inspector.select_tab(1)
+		if bind_effect.is_valid():bind_effect.call(effect_id)
+		return
 	var options:=Motion.TRIGGERS.duplicate()
-	if host.doc.entry.get("kind") not in ["button","check"] and _id.begins_with("widget_"):options.erase("press")
+	if not host.schema.can_press(host.doc.screen,_id,host.doc.entry):options.erase("press")
 	if host.doc.entry.get("kind") in ["label","image","frame","panel","progress"]:options.erase("hover")
-	if not _id.begins_with("widget_"):options.erase("manual")
 	host.ui.choices(trigger,options,_field.bind("trigger"),data.trigger)
 
 func _ease()->void:
@@ -259,9 +405,10 @@ func play()->void:
 	if not current:return
 	running=host.create_tween()
 	running.tween_method(_step,0.,100.,data.ms*.001)
+	if effect_id!="":running.finished.connect(stop,CONNECT_ONE_SHOT)
 
 func _step(t:float)->void:
-	if not current or not is_instance_valid(current.node):stop();return
+	if not current or not is_instance_valid(current.node) or current.effect_id!=effect_id or not current.node.is_visible_in_tree():stop();return
 	current.seek(t)
 	_show(t)
 

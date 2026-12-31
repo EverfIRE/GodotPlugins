@@ -54,7 +54,8 @@ def install(project, plugins, packages):
     godot(project, "--editor", "--quit-after", "180", marker=f"PROBE_DONE {len(plugins)} failures=0")
     if "ef_ui" in plugins:
         godot(project, "--script", "res://addons/ef_ui/tests/verify_designer.gd", "--", "--probe-icon", marker="failures=0")
-        for suite in ("workflow", "canvas", "appearance", "reactions", "shortcuts", "keymap"):
+        for suite in ("workflow", "canvas", "appearance", "reactions", "shortcuts", "keymap",
+                      "surface", "effects", "events", "input_map", "rule_transfer"):
             godot(project, "--script", f"res://addons/ef_ui/tests/verify_{suite}.gd", marker="failures=0")
         godot(project, "--script", "res://addons/ef_ui/tests/verify_canvas.gd", "--", "--portable", marker="failures=0")
     if "ef_world" in plugins:

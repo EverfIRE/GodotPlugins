@@ -1,6 +1,7 @@
 @tool
 extends RefCounted
 ## The runtime schema is authoritative. History and recovery belong to the editor.
+const RULE_SETS:=["reactions","events"]
 var schema=preload("../runtime/design.gd")
 var path:String=schema.PATH
 var data := {}
@@ -104,8 +105,14 @@ func create(kind:String,source:Dictionary={},at_drop:=false)->String:
 	elif kind=="image" and not schema.ICONS.is_empty():row.icon=schema.ICONS.keys().front()
 	elif kind=="panel":row.order=-1.
 	if not source.is_empty():
-		row=source.duplicate()
+		row=source.duplicate(true)
+		if selected!="" and source==entry:_remap(row,{selected:id})
 		if row.get("action","")==selected:row.action=id
+		if row.has("hotkey"):
+			for existing in page.values():
+				if existing.get("hotkey")==row.hotkey:
+					row.erase("hotkey")
+					break
 		var shift:=0. if at_drop else 16.
 		row.x=clampf(row.x+shift,-schema.SIZE.x,schema.SIZE.x)
 		row.y=clampf(row.y+shift,-schema.SIZE.y,schema.SIZE.y)
@@ -219,6 +226,7 @@ func duplicate_set(ids:Dictionary)->Dictionary:
 		page[next]=page[src].duplicate(true)
 	for src in all:
 		var row:Dictionary=page[mapping[src]]
+		row.erase("hotkey")
 		if mapping.has(row.get("frame","")):row.frame=mapping[row.frame]
 		else:
 			row.x=clampf(row.x+16.,-schema.SIZE.x,schema.SIZE.x)
@@ -230,17 +238,20 @@ func duplicate_set(ids:Dictionary)->Dictionary:
 
 func _remap(row:Dictionary,mapping:Dictionary)->void:
 	if mapping.has(row.get("link",{}).get("target","")):row.link.target=mapping[row.link.target]
-	for reaction in row.get("reactions",[]):
-		if mapping.has(reaction.get("target","")):reaction.target=mapping[reaction.target]
+	for key in RULE_SETS:
+		for rule in row.get(key,[]):
+			var target:String=rule.get("target","")
+			if target!="" and mapping.has(target):rule.target=mapping[target]
 
 func _erase(ids:Dictionary)->void:
 	var page:Dictionary=data[screen]
 	for id in ids:page.erase(id)
 	for row in page.values():
 		if ids.has(row.get("link",{}).get("target","")):row.erase("link")
-		if row.has("reactions"):
-			row.reactions=row.reactions.filter(func(item):return not ids.has(item.get("target","")))
-			if row.reactions.is_empty():row.erase("reactions")
+		for key in RULE_SETS:
+			if not row.has(key):continue
+			row[key]=row[key].filter(func(item):return not ids.has(item.get("target","")))
+			if row[key].is_empty():row.erase(key)
 
 ## Game-owned IDs are required by the schema. Remove them visually and
 ## preserve their bindings. A mixed selection is one atomic undo transaction.
@@ -291,6 +302,9 @@ func reset(page: bool) -> void:
 		if schema.is_custom(selected):
 			for k in ["kind","text","action","icon","value","alias","frame","fw","fh","home_x","home_y","link","binding","reactions"]:
 				if entry.has(k):next[k]=entry[k]
+		# Layout reset must leave both local handlers and other widgets' play targets intact.
+		for k in ["events","effects","hotkey","motion"]:
+			if entry.has(k):next[k]=entry[k]
 		if next==entry:return
 		_begin("")
 		data[screen][selected]=next
@@ -382,6 +396,19 @@ func dispose() -> void:
 	autosave()
 	_live.erase(draft)
 
+## A missing or blank event target means the source itself.
+static func has_external(row:Dictionary,scope:Dictionary)->bool:
+	if row.has("frame") and not scope.has(row.frame):return true
+	var link:Variant=row.get("link",{})
+	if not link is Dictionary or (link.has("target") and not scope.has(link.target)):return true
+	for key in RULE_SETS:
+		if not row.get(key,[]) is Array:return true
+		for rule in row.get(key,[]):
+			if not rule is Dictionary:return true
+			var target:Variant=rule.get("target","")
+			if not target is String or (target!="" and not scope.has(target)):return true
+	return false
+
 func fragment(ids:Dictionary)->Dictionary:
 	var area:=_family(ids)
 	if area.is_empty():return {}
@@ -389,25 +416,36 @@ func fragment(ids:Dictionary)->Dictionary:
 	for id in data[screen]:
 		if not area.has(id):continue
 		var row:Dictionary=data[screen][id].duplicate(true)
-		if row.has("frame") and not area.has(row.frame):return {}
-		if row.get("link",{}).has("target") and not area.has(row.link.target):return {}
-		for rule in row.get("reactions",[]):
-			if rule.has("target") and not area.has(rule.target):return {}
+		if has_external(row,area):return {}
 		result[id]=row
 	return result
 
-func insert(rows:Dictionary,offset:=Vector2.ZERO,reuse_ids:=false)->String:
+func insert(rows:Dictionary,offset:=Vector2.ZERO,reuse_ids:=false,incoming:Dictionary={})->String:
 	inserted.clear()
 	if rows.is_empty() or not _room(rows.size()):return "请检查选择范围和可用图层数量"
 	var page:Dictionary=data[screen]
 	var clone:=data.duplicate(true)
 	var next:Dictionary=clone[screen]
 	var mapping:={}
+	var used:={}
+	for item in page.values():
+		if item.has("hotkey"):used[item.hotkey]=true
+	var scope:=page.duplicate()
+	scope.merge(rows)
 	var index:=1
 	for source in rows:
+		# Check references before allocating IDs. A deleted target's ID may be reused below.
+		var item:Variant=rows[source]
+		if typeof(source) not in [TYPE_STRING,TYPE_STRING_NAME] or not item is Dictionary or not item.has_all(["x","y","kind"]):return "组件格式无效"
+		if typeof(item.x) not in [TYPE_INT,TYPE_FLOAT] or typeof(item.y) not in [TYPE_INT,TYPE_FLOAT]:return "组件坐标无效"
+		if has_external(item,scope):return "联动目标或所属组合已不存在，请重新选择组件"
 		while next.has("widget_%d"%index):index+=1
 		var id:String=source if reuse_ids and not next.has(source) else "widget_%d"%index
-		next[id]=rows[source].duplicate(true)
+		var copy:Dictionary=item.duplicate(true)
+		if copy.has("hotkey"):
+			if used.has(copy.hotkey):copy.erase("hotkey")
+			else:used[copy.hotkey]=true
+		next[id]=copy
 		mapping[source]=id
 	var first:=""
 	for src in rows:
@@ -419,6 +457,14 @@ func insert(rows:Dictionary,offset:=Vector2.ZERO,reuse_ids:=false)->String:
 			row.y=clampf(row.y+offset.y,-schema.SIZE.y,schema.SIZE.y)
 		_remap(row,mapping)
 		if row.get("action","")==src:row.action=mapping[src]
+	# Restore incoming links from a cut in the same validated undo transaction.
+	for id in incoming:
+		var saved:Dictionary=incoming[id]
+		if page.get(id)!=saved.after:continue
+		var links:=saved.duplicate(true)
+		links.erase("after")
+		_remap(links,mapping)
+		next[id].merge(links,true)
 	var problem:String=schema.validate(clone)
 	if not problem.is_empty():return problem
 	_begin("")

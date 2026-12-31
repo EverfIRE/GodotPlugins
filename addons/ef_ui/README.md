@@ -8,7 +8,7 @@
 
 在画布空白处拖动框选，Ctrl+G 将自定义组件放入同一容器。可选自由布局、横排、竖排和网格，按图层顺序安排间距和内距。Ctrl+Shift+G 解散。组合可以嵌套，最多 16 层。拖动自定义图层到组合中间即可加入，拖到行的上下边缘调整顺序，拖到「图层」标题回到顶层。自由布局会换算局部坐标，自动排列的父级会重新排布。用组件库保存完整选区和联动目标，导入其他布局时会重新分配 ID 并更新内部引用。对外动作 ID 与数据键需按宿主约定核对。
 
-「设计」设置位置和外观。在高级外观中可用预设或分别设置渐变、四角半径、四边描边、阴影与文字间距。「交互」可配置点击后的显隐、启用、禁用或播放动效，也可把单个属性绑定到数据键。独立界面可为每个组件配置最多 32 条有序响应。例如，滑块数值超过阈值时显示提示，提交非空文本时发送宿主动作。可用触发项随组件类型变化。「动效」提供六种预设，在时间轴中间修改位移、旋转、缩放或不透明度会自动添加关键帧。每个图层可配置一段 40 到 10000 毫秒的动效。动画按百分比采样，起点和终点必须保留。
+「设计」设置位置和外观。在高级外观中可用预设或分别设置渐变、四角半径、四边描边、阴影与文字间距。「交互」可配置点击后的显隐、启用、禁用或播放动效，也可把单个属性绑定到数据键。独立界面可为每个组件配置最多 32 条有序响应。例如，滑块数值超过阈值时显示提示，提交非空文本时发送宿主动作。可用触发项随组件类型变化。「动效」提供六种预设，在时间轴中间修改位移、旋转、缩放或不透明度会自动添加关键帧。每个图层可配置一段默认动效和最多 32 段命名动效，每段时长为 40 到 10000 毫秒。动画按百分比采样，起点和终点必须保留。
 
 ## 编辑与交付
 
@@ -47,8 +47,18 @@
 
 ## 宿主接入
 
-用 `set_data({"volume": 75})` 更新订阅了 volume 的控件。数值用 0 到 100，显隐、勾选和禁用属性用布尔值。滑块、输入框和复选框手动修改后发出 `edited(id, value)`，宿主写入不回发该信号。通过 `play(id)` 启动指定控件的动效。将检查权限、物品结算等逻辑留在宿主侧。版本 1.2.1 可读取布局格式 1、2 和 3，显式保存使用格式 3。
+用 `set_data({"volume": 75})` 更新订阅了 volume 的控件。数值用 0 到 100，显隐、勾选和禁用属性用布尔值。滑块、输入框和复选框手动修改后发出 `edited(id, value)`，宿主写入不回发该信号。通过 `play(id)` 启动指定控件的动效。将检查权限、物品结算等逻辑留在宿主侧。版本 1.3.0 兼容布局格式 1 到 4，显式保存使用格式 4。
+
+## 事件与按键
+
+在「交互」中添加规则，选择触发时机、来源键和接收组件。选「状态跟随」可持续控制显隐，多条条件需要同时满足。选「条件成立时」或「条件结束时」只在跨过阈值时触发，首次同步不播放。选「收到事件」可多次触发同一动作。每个组件最多 32 条规则。试用时可以模拟状态、数值变化和事件，重置后恢复初始状态。
+
+宿主调用 `set_data({"combat": true})` 同步自定义状态，用 `emit_event("hurt")` 发送瞬时事件。在「动效」中新建命名动效，选中后点「绑定事件」，可将不同事件指向不同动效。也可以调用 `play_effect(id, "fx_1")`。同一组件的新动效会打断上一段，结束后恢复当前布局。不同组件可同时播放。
+
+「设计」可以切换静态装饰、动态样式和工程内的 canvas_item 着色器。着色器可作用于组件内容、前景或背景，可调整数值、开关和颜色参数。导出场景自动保留着色器资源依赖。
+
+在按钮的「交互」里选择按键映射，同一页面每个动作只能绑定一次。导出视图的 `player_keys` 提供默认键位、冲突检测与显示文字。用 `rebind("ui_primary", KEY_P)` 改键，返回空字符串表示成功。用 `rebind("ui_primary")` 恢复单键，`rebind()` 恢复全部。宿主保存 `overrides()` 的整数字典，下次用 `load_overrides(saved)` 载入。可绑定 `persist` 回调，在保存失败时返回错误信息并保留原键。
 
 ## 构建和验证
 
-在插件的 native 目录使用 CMake 3.22 或更高版本和 C++17 编译。可通过 FETCHCONTENT_SOURCE_DIR_GODOTCPP 指向本地 godot-cpp。安装目标设为插件目录，库文件会进入 bin。运行 `godot --headless --script res://addons/ef_ui/tests/verify_designer.gd` 验证布局计算、控件编辑、保存重开、场景导出和信号。运行 `godot --headless --script res://addons/ef_ui/tests/verify_workflow.gd` 验证模板、组合、绑定、时间轴和隔离试用。测试目录中的 verify_shortcuts、verify_keymap、verify_canvas、verify_appearance 与 verify_reactions 分别覆盖键鼠编辑、个人改键、画布手势、外观及条件响应。发布时使用仓库的 package.py 和 tests/verify.py。许可证见 LICENSE 和 native/godot-cpp-LICENSE.txt。
+在插件的 native 目录使用 CMake 3.22 或更高版本和 C++17 编译。可通过 FETCHCONTENT_SOURCE_DIR_GODOTCPP 指向本地 godot-cpp。安装目标设为插件目录，库文件会进入 bin。运行 `godot --headless --script res://addons/ef_ui/tests/verify_designer.gd` 验证布局计算、控件编辑、保存重开、场景导出和信号。运行 `godot --headless --script res://addons/ef_ui/tests/verify_workflow.gd` 验证模板、组合、绑定、时间轴和隔离试用。测试目录中的 verify_shortcuts、verify_keymap、verify_canvas、verify_appearance 与 verify_reactions 分别覆盖键鼠编辑、个人改键、画布手势、外观及条件响应。verify_surface、verify_effects、verify_events、verify_input_map 和 verify_rule_transfer 覆盖样式、多动效、事件分发、玩家改键和跨组件引用。发布时使用仓库的 package.py 和 tests/verify.py。许可证见 LICENSE 和 native/godot-cpp-LICENSE.txt。

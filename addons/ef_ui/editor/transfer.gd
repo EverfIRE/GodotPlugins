@@ -42,22 +42,16 @@ func capture(cut:bool)->void:
 			if family.has(id):continue
 			var row:Dictionary=page[id]
 			if family.has(row.get("link",{}).get("target","")):_incoming[id]={"link":row.link.duplicate(true)}
-			for rule in row.get("reactions",[]):
-				if family.has(rule.get("target","")):
-					_incoming.get_or_add(id,{}).reactions=row.reactions.duplicate(true)
-					break
+			for key in doc.RULE_SETS:
+				for rule in row.get(key,[]):
+					if family.has(rule.get("target","")):
+						_incoming.get_or_add(id,{})[key]=row[key].duplicate(true)
+						break
 		doc.remove(_roots)
 		for id in _incoming:_incoming[id].after=page[id].duplicate(true)
 		host.canvas.chosen.clear()
 		host._changed()
 	host._notify(("已剪切 %d 个组件" if cut else "已复制 %d 个组件")%payload.size())
-
-func _external(row:Dictionary)->bool:
-	if row.has("frame") and not payload.has(row.frame):return true
-	if row.get("link",{}).has("target") and not payload.has(row.link.target):return true
-	for rule in row.get("reactions",[]):
-		if rule.has("target") and not payload.has(rule.target):return true
-	return false
 
 func paste(inplace:bool)->void:
 	host.finish_edit()
@@ -69,25 +63,16 @@ func paste(inplace:bool)->void:
 	var same:bool=doc.path==_source and doc.screen==_screen
 	if not same:
 		for row in payload.values():
-			if _external(row):
+			if doc.has_external(row,payload):
 				host._notify("跨页面复制时，请连同所属组合和联动目标一起选择",S.GOLD)
 				return
 	var move:bool=_cut and same
 	var delta:=Vector2.ZERO if move or inplace else Vector2(16.,16.)*(_count+1)
-	var error:String=doc.insert(payload,delta,move)
+	var error:String=doc.insert(payload,delta,move,_incoming if move else {})
 	if error!="":
 		host._notify(error,S.GOLD)
 		return
 	var map:Dictionary=doc.inserted
-	if move:
-		var page:Dictionary=doc.data[doc.screen]
-		for id in _incoming:
-			var saved:Dictionary=_incoming[id]
-			if page.get(id)!=saved.after:continue
-			var links:Dictionary=saved.duplicate(true)
-			links.erase("after")
-			doc._remap(links,map)
-			page[id].merge(links,true)
 	if not inplace and not move:_count+=1
 	_cut=false
 	_incoming.clear()

@@ -166,7 +166,7 @@ func handle(e:InputEventKey,focus:Control)->bool:
 	var id:String=keys[code]
 	if id in ["next","previous","inside","parent","first","last"] and focus!=null and focus!=host.canvas:return false
 	if e.echo and id not in ["next","previous","in","out"]:return true
-	if host.inspector.track_ui.handle_action(id,focus) or host.inspector.reactions.handle_action(id,focus):return true
+	if host.inspector.track_ui.handle_action(id,focus) or host.inspector.rules.handle_action(id,focus) or host.inspector.reactions.handle_action(id,focus):return true
 	call_action(id)
 	return true
 

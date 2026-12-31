@@ -45,7 +45,9 @@ var _id:=""
 var _kind:=""
 var _editable:=false
 var reactions
+var rules
 var appearance
+var surface
 var track_ui
 var _scroll_pos:=[0,0,0]
 
@@ -113,6 +115,7 @@ func build(pad:VBoxContainer)->VBoxContainer:
 	frame_info=S.note(group,"",S.SUB,12)
 	_build_events(panes[1])
 	track_ui=preload("timeline.gd").new(host,panes[2])
+	track_ui.bind_effect=rules.bind_effect
 	return design
 
 func _menu(parent:Control,key:String,options:Dictionary)->Button:
@@ -159,6 +162,7 @@ func skin(parent:Control)->void:
 
 func _build_events(parent:Control)->void:
 	description=S.note(parent,"",S.SUB,13)
+	rules=preload("events.gd").new(host,parent)
 	events=S.col(parent,5)
 	S.label(events,"点击动作",13,S.INK,true)
 	event_body=S.col(parent,6)
@@ -275,7 +279,7 @@ func refresh(row:Dictionary,id:String,editable:bool)->void:
 	events.visible=_kind=="button"
 	event_body.visible=_kind in ["button","check"]
 	bindings.visible=custom and standalone
-	description.text="点击后发送动作 ID，也可以同时改变另一组件的状态。" if _kind=="button" else "关联数据或试用当前组件。" if custom and standalone else "此图层由宿主更新，保留原有数据和操作。可在动效页调整反馈。"
+	description.text="点击后发送动作 ID，也可以同时改变另一组件的状态。" if _kind=="button" else "关联数据或试用当前组件。" if custom and standalone else "可用状态控制显隐，也可在事件发生时播放动效。"
 	if id=="":description.text="请先选择一个组件。"
 	if event_body.visible:
 		var link:Dictionary=row.get("link",{})
@@ -292,6 +296,8 @@ func refresh(row:Dictionary,id:String,editable:bool)->void:
 		if not source.has_focus():source.text=binding.get("key","")
 	for b in [effect,target,prop,flow,align,fit]:b.disabled=not editable
 	source.editable=editable
+	rules.refresh(row,id,editable)
 	reactions.refresh(row,editable)
 	appearance.refresh(row,editable)
+	surface.refresh(row,editable)
 	track_ui.refresh(row,id,editable,changed)

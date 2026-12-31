@@ -306,6 +306,7 @@ func _inspector(parent: Control) -> void:
 		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		S.fill(b)
 	_appearance(pad)
+	inspector.surface=preload("surface.gd").new(self,pad)
 	inspector.skin(custom_box)
 
 func _layer_panel(parent:Control)->void:
@@ -1236,7 +1237,7 @@ func _remove()->void:
 func _copy()->void:
 	if doc.selected=="":return
 	_clipboard.clear()
-	for key in ["scale","sx","sy","opacity","icon","badge","icon_scale","tint","font_px","justify","rounding","ink","fill","hover_fill","down_fill","shadow","edge","line","fit","outline","bar_fill","bar_base","percent","paint"]:
+	for key in ["surface","scale","sx","sy","opacity","icon","badge","icon_scale","tint","font_px","justify","rounding","ink","fill","hover_fill","down_fill","shadow","edge","line","fit","outline","bar_fill","bar_base","percent","paint"]:
 		_clipboard[key]=doc.entry.get(key,Geometry.OPTIONAL.get(key,1.))
 	_notify("已复制尺寸比例和外观")
 
@@ -1371,8 +1372,10 @@ func export_scene(path:String)->Error:
 	root.name="Interface"
 	root.layout=doc.data.duplicate(true)
 	# Godot's selected-scenes exporter can omit scripts used only via preload.
-	root.runtime_dependencies.assign([Geometry,Geometry.Motion,Geometry.Reactions,K,preload("../runtime/composition.gd"),preload("../runtime/design.gd")])
+	root.runtime_dependencies.assign([Geometry,Geometry.Motion,Geometry.Reactions,Geometry.EventBus,Geometry.Keys,Geometry.Effects,Geometry.Surface,K,preload("../runtime/composition.gd"),preload("../runtime/design.gd")])
 	for row in root.layout[schema.HOME].values():
+		for resource in Geometry.Surface.dependencies(row.get("surface",{})):
+			if resource not in root.surface_dependencies:root.surface_dependencies.append(resource)
 		var key:String=row.get("icon","")
 		if key.is_empty():continue
 		var texture:Texture2D=schema.art(key)
